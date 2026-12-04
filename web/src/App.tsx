@@ -1,0 +1,177 @@
+import { useEffect, useState } from "react";
+import ExercisesView from "./views/Exercises";
+import DataView from "./views/Data";
+import AIPlanView from "./views/AIPlan";
+import PlansView from "./views/Plans";
+import CommandCenter from "./views/CommandCenter";
+import AuthView from "./views/Auth";
+import SmcBindView from "./views/SmcBind";
+import MeView from "./views/Me";
+import AdminView from "./views/Admin";
+import InviteView from "./views/Invite";
+import { Icon, IconName } from "./components/Icon";
+import { CurrentUser, fetchMe, setToken, getAsUser, setAsUser, api } from "./api";
+
+type Tab = "home" | "ai" | "plans" | "lib" | "data" | "me";
+
+const NAV: { key: Tab; icon: IconName; label: string }[] = [
+  { key: "home", icon: "flame", label: "战况" },
+  { key: "ai", icon: "bolt", label: "生成" },
+  { key: "plans", icon: "cal", label: "计划" },
+  { key: "lib", icon: "grid", label: "动作库" },
+  { key: "data", icon: "chart", label: "数据" },
+  { key: "me", icon: "user", label: "我的" },
+];
+
+export default function App() {
+  const [me, setMe] = useState<{ user: CurrentUser; smc_bound: boolean; last_sync: any } | null>(null);
+  const [meLoading, setMeLoading] = useState(true);
+  const [users, setUsers] = useState<any[]>([]);
+
+  const [route, setRoute] = useState<string>(() => location.hash.slice(1) || "home");
+  useEffect(() => {
+    const onHash = () => setRoute(location.hash.slice(1) || "home");
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const reloadMe = async () => {
+    setMeLoading(true);
+    const m = await fetchMe();
+    setMe(m);
+    setMeLoading(false);
+  };
+  useEffect(() => { reloadMe(); }, []);
+
+  useEffect(() => {
+    if (me?.user.role === "admin") {
+      api<{ users: any[] }>("/api/admin/users").then((d) => setUsers(d.users)).catch(() => {});
+    }
+  }, [me?.user.role]);
+
+  const logout = async () => {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch {}
+    setToken(null); setAsUser(null); setMe(null); location.hash = "";
+  };
+
+  if (meLoading) {
+    return <div className="main"><div className="loading">加载中…</div></div>;
+  }
+  if (!me) return <AuthView onLoggedIn={reloadMe} />;
+
+  // 未绑定超猩 → 引导页
+  if (!me.smc_bound && me.last_sync == null) {
+    return (
+      <SmcBindView
+        user={me.user}
+        onBound={reloadMe}
+        onLogout={logout}
+      />
+    );
+  }
+
+  // /admin
+  if (route.startsWith("admin") && me.user.role === "admin") {
+    return (
+      <AdminView
+        me={me.user}
+        users={users}
+        onLogout={logout}
+        onReload={() => api<{ users: any[] }>("/api/admin/users").then((d) => setUsers(d.users)).catch(() => {})}
+      />
+    );
+  }
+
+  // /invite - 邀请页
+  if (route.startsWith("invite")) {
+    return (
+      <div className="app-root">
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <header className="topbar">
+            <div className="brand"><span className="dot" />GYM<span style={{ color: "var(--text-3)" }}>LOG</span></div>
+            <button className="avatar" onClick={() => (location.hash = "me")}>{(me.user.display_name || me.user.email || "?").charAt(0).toUpperCase()}</button>
+          </header>
+          <main className="main">
+            <div className="page">
+              <InviteView onBack={() => (location.hash = "me")} />
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  // 主 tab
+  const tabKey = ((): Tab => {
+    const first = route.split("/")[0];
+    return (NAV.some((n) => n.key === first) ? first : "home") as Tab;
+  })();
+  const dataPane = route.startsWith("data/") ? route.slice(5) : "stats";
+
+  const switchTo = (t: Tab) => { location.hash = t; };
+
+  const initials = (me.user.display_name || me.user.email || "?").charAt(0).toUpperCase();
+
+  return (
+    <div className="app-root">
+      {/* 桌面侧栏 */}
+      <aside className="sidebar">
+        <div className="side-brand">
+          <span className="dot" />GYM LOG
+        </div>
+        {NAV.map((n) => (
+          <button key={n.key} className={`side-item ${tabKey === n.key ? "on" : ""}`} onClick={() => switchTo(n.key)}>
+            <Icon name={n.icon} />
+            {n.key === "home" ? "战况室" : n.key === "ai" ? "生成训练" : n.key === "plans" ? "我的计划" : n.key === "lib" ? "动作库" : n.key === "data" ? "数据中心" : "账号"}
+          </button>
+        ))}
+        {me.user.role === "admin" && (
+          <button className={`side-item ${route.startsWith("admin") ? "on" : ""}`} onClick={() => (location.hash = "admin")}>
+            <Icon name="shield" />管理后台
+          </button>
+        )}
+        <div className="side-foot">
+          Hi, {me.user.display_name || me.user.email}<br />
+          {me.user.role === "admin" && <span style={{ color: "var(--accent)" }}>ADMIN</span>}
+        </div>
+      </aside>
+
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <header className="topbar">
+          <div className="brand">
+            <span className="dot" />GYM<span style={{ color: "var(--text-3)" }}>LOG</span>
+          </div>
+          <button className="avatar" onClick={() => switchTo("me")}>{initials}</button>
+        </header>
+
+        <main className="main">
+          <div className="page" key={tabKey + dataPane}>
+            {tabKey === "home" && <CommandCenter />}
+            {tabKey === "ai" && <AIPlanView />}
+            {tabKey === "plans" && <PlansView />}
+            {tabKey === "lib" && <ExercisesView />}
+            {tabKey === "data" && <DataView pane={dataPane} onSwitchPane={(p) => (location.hash = `data/${p}`)} />}
+            {tabKey === "me" && (
+              <MeView
+                me={me.user}
+                users={users}
+                onLogout={logout}
+                onOpenAdmin={() => (location.hash = "admin")}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+
+      {/* 移动端底部导航 */}
+      <nav className="tabbar">
+        {NAV.map((n) => (
+          <button key={n.key} className={tabKey === n.key ? "on" : ""} onClick={() => switchTo(n.key)}>
+            <Icon name={n.icon} />
+            {n.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}

@@ -1,0 +1,11 @@
+{
+  "name": "gym-log-monorepo",
+  "private": true,
+  "scripts": {
+    "typecheck": "node web/node_modules/typescript/bin/tsc -p api-worker/tsconfig.json --noEmit && node web/node_modules/typescript/bin/tsc -p img-worker/tsconfig.json --noEmit && node web/node_modules/typescript/bin/tsc -p labeler-worker/tsconfig.json --noEmit && node web/node_modules/typescript/bin/tsc -p web/tsconfig.json --noEmit",
+    "test": "node web/node_modules/typescript/bin/tsc -p api-worker/tsconfig.test.json && node --test api-worker/.test-dist/tests/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

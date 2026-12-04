@@ -1,0 +1,20 @@
+name = "gym-log-labeler"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = true
+
+[ai]
+binding = "AI"
+
+# 可选：若绑定自定义域名，取消下面注释并替换为你的域名
+# [[routes]]
+# pattern = "labeler.your-domain.com"
+# custom_domain = true
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.2

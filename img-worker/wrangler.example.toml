@@ -1,0 +1,17 @@
+name = "gym-log-img"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = true
+
+# 可选：若绑定自定义域名（Custom Domain 会自动建立 DNS CNAME 并走 Workers 代理），取消下面注释
+# [[routes]]
+# pattern = "img.your-domain.com"
+# custom_domain = true
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.2

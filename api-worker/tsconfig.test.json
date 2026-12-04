@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "outDir": ".test-dist",
+    "rootDir": ".",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/env.d.ts",
+    "src/lib/**/*.ts",
+    "src/services/plan-candidates.ts",
+    "src/routes/command-center.ts",
+    "tests/node.d.ts",
+    "tests/**/*.test.ts"
+  ]
+}

@@ -1,0 +1,33 @@
+name = "gym-log-api"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gym-log"
+database_id = "YOUR_D1_DATABASE_ID"
+
+[ai]
+binding = "AI"
+
+[vars]
+# 替换为你的 img-worker 地址（末尾需保留 /img/，不填则回退使用原图 URL）
+IMG_PROXY_BASE = "https://gym-log-img.<your-subdomain>.workers.dev/img/"
+
+# 可选：若在 Cloudflare 托管了自定义域名，取消下面注释并替换为你的域名
+# [[routes]]
+# pattern = "api.your-domain.com"
+# custom_domain = true
+
+# 每天北京时间 03:00 (UTC 19:00 前一天) 触发自动同步
+[triggers]
+crons = ["0 19 * * *"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.2
