@@ -1,136 +1,13 @@
 /**
  * 长期统计查询路由（/api/stats/*）
  */
-import type { Env } from "../env";
-import { monthsAgoBjt } from "../lib/date";
+import type { D1Database, ExecutionContext } from "../env";
+import { getCachedAnalytics, setCachedAnalytics } from "../lib/analytics-cache";
+import { monthsAgoBjt, todayBjt } from "../lib/date";
 import { zoneSqlExpr } from "../lib/domain";
 import { json } from "../lib/http";
 import type { RouteContext, Router } from "../lib/router";
-
-export function registerStatsRoutes(router: Router) {
-  router.get("/api/stats/monthly", ({ env, targetUserId }) => statsMonthly(env, targetUserId!));
-  router.get("/api/stats/body-part", ({ env, targetUserId }) => statsBodyPart(env, targetUserId!));
-  router.get("/api/stats/strength-growth", ({ env, targetUserId }) => statsStrengthGrowth(env, targetUserId!));
-  router.get("/api/stats/hot-motions", ({ env, targetUserId }) => statsHotMotions(env, targetUserId!));
-  router.get("/api/stats/top-classes", ({ env, targetUserId }) => statsTopClasses(env, targetUserId!));
-  router.get("/api/stats/top-trainers", ({ env, targetUserId }) => statsTopTrainers(env, targetUserId!));
-  router.get("/api/stats/1rm-motions", ({ env, targetUserId }) => statsOneRMMotions(env, targetUserId!));
-  router.get(/^\/api\/stats\/pr\/(\d+)$/, ({ env, targetUserId, params }: RouteContext) =>
-    statsPR(env, targetUserId!, Number(params[0])),
-  );
-}
-
-/** Epley 公式估算 1RM（reps<=1 直接返回负重，reps 上限截断 30 避免高次畸变） */
-export function calcEstimated1RM(weightKg: number, reps: number): number {
-  if (!Number.isFinite(weightKg) || weightKg <= 0) return 0;
-  const r = Number.isFinite(reps) && reps > 0 ? Math.min(reps, 30) : 1;
-  if (r <= 1) return Math.round(weightKg * 10) / 10;
-  return Math.round(weightKg * (1 + r / 30) * 10) / 10;
-}
-
-async function statsMonthly(env: Env, userId: string): Promise<Response> {
-  const [sessRows, capRows] = await Promise.all([
-    env.DB.prepare(
-      `SELECT month,
-              COUNT(*) AS session_count,
-              SUM(CASE WHEN training_type_label='私教' THEN 1 ELSE 0 END) AS pt_count,
-              SUM(CASE WHEN training_type_label='团体课' THEN 1 ELSE 0 END) AS group_count
-       FROM sessions WHERE user_id=? GROUP BY month ORDER BY month`,
-    ).bind(userId).all<any>(),
-    env.DB.prepare(
-      `SELECT substr(date, 1, 7) AS month,
-              COALESCE(SUM(rm_kg * times), 0) AS total_capacity_kg
-       FROM action_sets
-       WHERE user_id=? AND rm_kg IS NOT NULL AND times IS NOT NULL
-       GROUP BY substr(date, 1, 7)`,
-    ).bind(userId).all<{ month: string; total_capacity_kg: number }>(),
-  ]);
-
-  const capByMonth = new Map<string, number>();
-  for (const r of capRows.results || []) {
-    capByMonth.set(r.month, Number(r.total_capacity_kg) || 0);
-  }
-
-  const items = (sessRows.results || []).map((r) => ({
-    ...r,
-    total_capacity_kg: capByMonth.get(r.month) ?? 0,
-  }));
-  return json({ items });
-}
-
-async function statsBodyPart(env: Env, userId: string): Promise<Response> {
-  const rows = await env.DB.prepare(
-    `SELECT body_part,
-            SUM(CASE WHEN level='high' THEN 1 ELSE 0 END) AS high_cnt,
-            SUM(CASE WHEN level='mid'  THEN 1 ELSE 0 END) AS mid_cnt,
-            SUM(CASE WHEN level='low'  THEN 1 ELSE 0 END) AS low_cnt,
-            COUNT(*) AS total
-     FROM session_body_load WHERE user_id=? GROUP BY body_part ORDER BY total DESC`,
-  ).bind(userId).all();
-  return json({ items: rows.results || [] });
-}
-
-async function statsOneRMMotions(env: Env, userId: string): Promise<Response> {
-  const rows = await env.DB.prepare(
-    `SELECT a.motion_id,
-            e.name AS motion_name,
-            COUNT(DISTINCT a.date) AS days,
-            MAX(a.rm_kg) AS peak_kg,
-            MAX(a.date) AS last_date
-     FROM action_sets a
-     JOIN exercises e ON e.motion_id = a.motion_id
-     WHERE a.user_id=? AND a.rm_kg IS NOT NULL AND a.rm_kg > 0
-       AND e.name IS NOT NULL AND e.name != ''
-     GROUP BY a.motion_id, e.name
-     HAVING days >= 2
-     ORDER BY days DESC, last_date DESC
-     LIMIT 20`,
-  ).bind(userId).all<any>();
-  return json({ items: rows.results || [] });
-}
-
-async function statsPR(env: Env, userId: string, motionId: number): Promise<Response> {
-  const rows = await env.DB.prepare(
-    `SELECT date, rm_kg, times
-     FROM action_sets
-     WHERE user_id=? AND motion_id=? AND rm_kg IS NOT NULL AND rm_kg > 0
-     ORDER BY date ASC`,
-  ).bind(userId, motionId).all<{ date: string; rm_kg: number; times: number | null }>();
-
-  const byDate = new Map<
-    string,
-    { date: string; max_load_kg: number; reps: number; e1rm_kg: number; best_set_kg: number; best_set_reps: number }
-  >();
-
-  for (const r of rows.results || []) {
-    const kg = Number(r.rm_kg) || 0;
-    const reps = Number(r.times) || 1;
-    const e1rm = calcEstimated1RM(kg, reps);
-    const cur = byDate.get(r.date);
-    if (!cur) {
-      byDate.set(r.date, {
-        date: r.date,
-        max_load_kg: kg,
-        reps,
-        e1rm_kg: e1rm,
-        best_set_kg: kg,
-        best_set_reps: reps,
-      });
-    } else {
-      if (kg > cur.max_load_kg) {
-        cur.max_load_kg = kg;
-        cur.reps = reps;
-      }
-      if (e1rm > cur.e1rm_kg) {
-        cur.e1rm_kg = e1rm;
-        cur.best_set_kg = kg;
-        cur.best_set_reps = reps;
-      }
-    }
-  }
-
-  return json({ motion_id: motionId, series: [...byDate.values()] });
-}
+import { getMuscleStats } from "./exercises";
 
 export interface StrengthGrowthDayRow {
   motion_name: string;
@@ -153,6 +30,71 @@ export interface StrengthGrowthItem {
   first_date: string;
   last_date: string;
   zone: string;
+}
+
+interface StatsUserSnapshot {
+  monthly: any[];
+  body_part: any[];
+  strength_growth: { upper: StrengthGrowthItem[]; lower: StrengthGrowthItem[] };
+  hot_motions: { upper: any[]; lower: any[]; since: string };
+  top_classes: any[];
+  top_trainers: any[];
+  one_rm_motions: any[];
+}
+
+export function registerStatsRoutes(router: Router) {
+  router.get("/api/stats/overview", ({ env, ctx, targetUserId }) => statsOverview(env, ctx, targetUserId!));
+  router.get("/api/stats/monthly", ({ env, targetUserId }) => statsMonthly(env, targetUserId!));
+  router.get("/api/stats/body-part", ({ env, targetUserId }) => statsBodyPart(env, targetUserId!));
+  router.get("/api/stats/strength-growth", ({ env, targetUserId }) => statsStrengthGrowth(env, targetUserId!));
+  router.get("/api/stats/hot-motions", ({ env, targetUserId }) => statsHotMotions(env, targetUserId!));
+  router.get("/api/stats/top-classes", ({ env, targetUserId }) => statsTopClasses(env, targetUserId!));
+  router.get("/api/stats/top-trainers", ({ env, targetUserId }) => statsTopTrainers(env, targetUserId!));
+  router.get("/api/stats/1rm-motions", ({ env, targetUserId }) => statsOneRMMotions(env, targetUserId!));
+  router.get(/^\/api\/stats\/pr\/(\d+)$/, ({ env, targetUserId, params }: RouteContext) =>
+    statsPR(env, targetUserId!, Number(params[0])),
+  );
+}
+
+/** Epley 公式估算 1RM（reps<=1 直接返回负重，reps 上限截断 30 避免高次畸变） */
+export function calcEstimated1RM(weightKg: number, reps: number): number {
+  if (!Number.isFinite(weightKg) || weightKg <= 0) return 0;
+  const r = Number.isFinite(reps) && reps > 0 ? Math.min(reps, 30) : 1;
+  if (r <= 1) return Math.round(weightKg * 10) / 10;
+  return Math.round(weightKg * (1 + r / 30) * 10) / 10;
+}
+
+function monthlyStmt(db: D1Database, userId: string) {
+  return db.prepare(
+    `WITH cap AS (
+       SELECT substr(date, 1, 7) AS month,
+              COALESCE(SUM(rm_kg * times), 0) AS total_capacity_kg
+       FROM action_sets
+       WHERE user_id=? AND rm_kg IS NOT NULL AND times IS NOT NULL
+       GROUP BY substr(date, 1, 7)
+     )
+     SELECT s.month,
+            COUNT(*) AS session_count,
+            SUM(CASE WHEN s.training_type_label='私教' THEN 1 ELSE 0 END) AS pt_count,
+            SUM(CASE WHEN s.training_type_label='团体课' THEN 1 ELSE 0 END) AS group_count,
+            COALESCE(cap.total_capacity_kg, 0) AS total_capacity_kg
+     FROM sessions s
+     LEFT JOIN cap ON cap.month = s.month
+     WHERE s.user_id=?
+     GROUP BY s.month
+     ORDER BY s.month`,
+  ).bind(userId, userId);
+}
+
+function bodyPartStmt(db: D1Database, userId: string) {
+  return db.prepare(
+    `SELECT body_part,
+            SUM(CASE WHEN level='high' THEN 1 ELSE 0 END) AS high_cnt,
+            SUM(CASE WHEN level='mid'  THEN 1 ELSE 0 END) AS mid_cnt,
+            SUM(CASE WHEN level='low'  THEN 1 ELSE 0 END) AS low_cnt,
+            COUNT(*) AS total
+     FROM session_body_load WHERE user_id=? GROUP BY body_part ORDER BY total DESC`,
+  ).bind(userId);
 }
 
 export function computeStrengthGrowth(rows: StrengthGrowthDayRow[]): {
@@ -236,9 +178,9 @@ export function computeStrengthGrowth(rows: StrengthGrowthDayRow[]): {
   };
 }
 
-async function statsStrengthGrowth(env: Env, userId: string): Promise<Response> {
+function strengthGrowthStmt(db: D1Database, userId: string) {
   const zoneExpr = zoneSqlExpr("e");
-  const rows = await env.DB.prepare(
+  return db.prepare(
     `SELECT e.name AS motion_name,
             MIN(a.motion_id) AS motion_id,
             MAX(e.image) AS motion_image,
@@ -251,16 +193,12 @@ async function statsStrengthGrowth(env: Env, userId: string): Promise<Response> 
        AND e.name IS NOT NULL AND e.name != ''
      GROUP BY e.name, a.date
      ORDER BY e.name, a.date ASC`,
-  ).bind(userId).all<StrengthGrowthDayRow>();
-
-  return json(computeStrengthGrowth(rows.results || []));
+  ).bind(userId);
 }
 
-async function statsHotMotions(env: Env, userId: string): Promise<Response> {
-  const cutoff = monthsAgoBjt(6);
+function hotMotionsStmt(db: D1Database, userId: string, cutoff: string) {
   const zoneExpr = zoneSqlExpr("e");
-
-  const rows = await env.DB.prepare(
+  return db.prepare(
     `SELECT e.name AS motion_name,
             MIN(a.motion_id) AS motion_id,
             MAX(e.image) AS motion_image,
@@ -276,9 +214,11 @@ async function statsHotMotions(env: Env, userId: string): Promise<Response> {
        AND e.name IS NOT NULL AND e.name != ''
      GROUP BY e.name
      HAVING days >= 2 AND total_capacity_kg > 0`,
-  ).bind(userId, cutoff).all<any>();
+  ).bind(userId, cutoff);
+}
 
-  const all = (rows.results || []).map((r) => ({
+function formatHotMotions(rows: any[], cutoff: string): { upper: any[]; lower: any[]; since: string } {
+  const all = rows.map((r) => ({
     motion_id: r.motion_id,
     motion_name: r.motion_name,
     motion_image: r.motion_image,
@@ -301,15 +241,15 @@ async function statsHotMotions(env: Env, userId: string): Promise<Response> {
     return subset;
   };
 
-  return json({
+  return {
     upper: scoreOf(all.filter((x) => x.zone === "upper")).slice(0, 3),
     lower: scoreOf(all.filter((x) => x.zone === "lower")).slice(0, 3),
     since: cutoff,
-  });
+  };
 }
 
-async function statsTopClasses(env: Env, userId: string): Promise<Response> {
-  const rows = await env.DB.prepare(
+function topClassesStmt(db: D1Database, userId: string) {
+  return db.prepare(
     `SELECT class_name, COUNT(*) AS n,
             MIN(date) AS first_date, MAX(date) AS last_date
      FROM sessions
@@ -317,12 +257,11 @@ async function statsTopClasses(env: Env, userId: string): Promise<Response> {
      GROUP BY class_name
      ORDER BY n DESC
      LIMIT 5`,
-  ).bind(userId).all();
-  return json({ items: rows.results || [] });
+  ).bind(userId);
 }
 
-async function statsTopTrainers(env: Env, userId: string): Promise<Response> {
-  const rows = await env.DB.prepare(
+function topTrainersStmt(db: D1Database, userId: string) {
+  return db.prepare(
     `SELECT trainer, COUNT(*) AS n,
             SUM(CASE WHEN training_type_label='私教' THEN 1 ELSE 0 END) AS pt_count,
             SUM(CASE WHEN training_type_label='团体课' THEN 1 ELSE 0 END) AS group_count,
@@ -332,6 +271,142 @@ async function statsTopTrainers(env: Env, userId: string): Promise<Response> {
      GROUP BY trainer
      ORDER BY n DESC
      LIMIT 5`,
-  ).bind(userId).all();
+  ).bind(userId);
+}
+
+function oneRMMotionsStmt(db: D1Database, userId: string) {
+  return db.prepare(
+    `SELECT a.motion_id,
+            e.name AS motion_name,
+            COUNT(DISTINCT a.date) AS days,
+            MAX(a.rm_kg) AS peak_kg,
+            MAX(a.date) AS last_date
+     FROM action_sets a
+     JOIN exercises e ON e.motion_id = a.motion_id
+     WHERE a.user_id=? AND a.rm_kg IS NOT NULL AND a.rm_kg > 0
+       AND e.name IS NOT NULL AND e.name != ''
+     GROUP BY a.motion_id, e.name
+     HAVING days >= 2
+     ORDER BY days DESC, last_date DESC
+     LIMIT 20`,
+  ).bind(userId);
+}
+
+export async function statsOverview(
+  env: { DB: D1Database },
+  ctx: ExecutionContext,
+  userId: string,
+): Promise<Response> {
+  const today = todayBjt();
+  const cached = await getCachedAnalytics<StatsUserSnapshot>(env, userId, "stats_overview_v2", today);
+  if (cached) {
+    const muscles = await getMuscleStats(env);
+    return json({ ...cached, muscles }, 200, { "cache-control": "private, max-age=60" });
+  }
+
+  const cutoff = monthsAgoBjt(6);
+  const [batchRes, muscles] = await Promise.all([
+    env.DB.batch<any>([
+      monthlyStmt(env.DB, userId),
+      bodyPartStmt(env.DB, userId),
+      strengthGrowthStmt(env.DB, userId),
+      hotMotionsStmt(env.DB, userId, cutoff),
+      topClassesStmt(env.DB, userId),
+      topTrainersStmt(env.DB, userId),
+      oneRMMotionsStmt(env.DB, userId),
+    ]),
+    getMuscleStats(env),
+  ]);
+
+  const userPayload: StatsUserSnapshot = {
+    monthly: batchRes[0].results || [],
+    body_part: batchRes[1].results || [],
+    strength_growth: computeStrengthGrowth((batchRes[2].results || []) as StrengthGrowthDayRow[]),
+    hot_motions: formatHotMotions(batchRes[3].results || [], cutoff),
+    top_classes: batchRes[4].results || [],
+    top_trainers: batchRes[5].results || [],
+    one_rm_motions: batchRes[6].results || [],
+  };
+
+  ctx.waitUntil(setCachedAnalytics(env, userId, "stats_overview_v2", today, userPayload));
+  return json({ ...userPayload, muscles }, 200, { "cache-control": "private, max-age=60" });
+}
+
+export async function statsMonthly(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const rows = await monthlyStmt(env.DB, userId).all();
+  return json({ items: rows.results || [] });
+}
+
+export async function statsBodyPart(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const rows = await bodyPartStmt(env.DB, userId).all();
+  return json({ items: rows.results || [] });
+}
+
+export async function statsOneRMMotions(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const rows = await oneRMMotionsStmt(env.DB, userId).all<any>();
+  return json({ items: rows.results || [] });
+}
+
+export async function statsPR(env: { DB: D1Database }, userId: string, motionId: number): Promise<Response> {
+  const rows = await env.DB.prepare(
+    `SELECT date, rm_kg, times
+     FROM action_sets
+     WHERE user_id=? AND motion_id=? AND rm_kg IS NOT NULL AND rm_kg > 0
+     ORDER BY date ASC`,
+  ).bind(userId, motionId).all<{ date: string; rm_kg: number; times: number | null }>();
+
+  const byDate = new Map<
+    string,
+    { date: string; max_load_kg: number; reps: number; e1rm_kg: number; best_set_kg: number; best_set_reps: number }
+  >();
+
+  for (const r of rows.results || []) {
+    const kg = Number(r.rm_kg) || 0;
+    const reps = Number(r.times) || 1;
+    const e1rm = calcEstimated1RM(kg, reps);
+    const cur = byDate.get(r.date);
+    if (!cur) {
+      byDate.set(r.date, {
+        date: r.date,
+        max_load_kg: kg,
+        reps,
+        e1rm_kg: e1rm,
+        best_set_kg: kg,
+        best_set_reps: reps,
+      });
+    } else {
+      if (kg > cur.max_load_kg) {
+        cur.max_load_kg = kg;
+        cur.reps = reps;
+      }
+      if (e1rm > cur.e1rm_kg) {
+        cur.e1rm_kg = e1rm;
+        cur.best_set_kg = kg;
+        cur.best_set_reps = reps;
+      }
+    }
+  }
+
+  return json({ motion_id: motionId, series: [...byDate.values()] });
+}
+
+export async function statsStrengthGrowth(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const rows = await strengthGrowthStmt(env.DB, userId).all<StrengthGrowthDayRow>();
+  return json(computeStrengthGrowth(rows.results || []));
+}
+
+export async function statsHotMotions(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const cutoff = monthsAgoBjt(6);
+  const rows = await hotMotionsStmt(env.DB, userId, cutoff).all<any>();
+  return json(formatHotMotions(rows.results || [], cutoff));
+}
+
+export async function statsTopClasses(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const rows = await topClassesStmt(env.DB, userId).all();
+  return json({ items: rows.results || [] });
+}
+
+export async function statsTopTrainers(env: { DB: D1Database }, userId: string): Promise<Response> {
+  const rows = await topTrainersStmt(env.DB, userId).all();
   return json({ items: rows.results || [] });
 }

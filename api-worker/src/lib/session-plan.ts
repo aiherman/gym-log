@@ -59,37 +59,39 @@ export async function loadSessionPlanData(
   const includeMax = opts.includeHistoricalMax ?? false;
   const includeCue = opts.includeCue ?? false;
 
-  const s = await env.DB.prepare(
-    `SELECT training_id, date, trainer, plan_title, plan_image, plan_series, plan_part, plan_training_stage
-     FROM sessions WHERE user_id=? AND training_id=?`,
-  ).bind(ownerId, tid).first<SessionPlanMeta>();
+  const [sessRes, modRows, actions, sets] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `SELECT training_id, date, trainer, plan_title, plan_image, plan_series, plan_part, plan_training_stage
+       FROM sessions WHERE user_id=? AND training_id=?`,
+    ).bind(ownerId, tid),
+    env.DB.prepare(
+      "SELECT id, data_order, module_name FROM modules WHERE user_id=? AND training_id=? ORDER BY data_order",
+    ).bind(ownerId, tid),
+    env.DB.prepare(
+      `SELECT am.id, am.module_id, am.data_order, am.motion_id, am.max_rm_kg, am.description,
+              e.name AS motion_name, e.image AS motion_image, e.unit, e.unilateral,
+              e.primary_muscles, e.equipment, e.difficulty
+       FROM action_motions am
+       LEFT JOIN exercises e ON e.motion_id = am.motion_id
+       WHERE am.user_id=? AND am.training_id=?
+       ORDER BY am.data_order`,
+    ).bind(ownerId, tid),
+    env.DB.prepare(
+      `SELECT act.action_motion_id, act.required, act.rm_kg, act.times, act.second, act.interval_raw
+       FROM action_motions am
+       JOIN action_sets act ON act.action_motion_id = am.id
+       WHERE am.user_id=? AND am.training_id=?
+       ORDER BY act.action_motion_id, act.data_order`,
+    ).bind(ownerId, tid),
+  ]);
+
+  const s = (sessRes.results?.[0] as SessionPlanMeta | undefined) ?? null;
   if (!s) return { ok: false, error: "session_not_found" };
 
-  const modRows = await env.DB.prepare(
-    "SELECT id, data_order, module_name FROM modules WHERE user_id=? AND training_id=? ORDER BY data_order",
-  ).bind(ownerId, tid).all<{ id: number; data_order: number; module_name: string }>();
-  const modules = modRows.results || [];
+  const modules = (modRows.results || []) as { id: number; data_order: number; module_name: string }[];
   if (modules.length === 0) {
     return { ok: false, error: "session_has_no_actions", message: "该场次无详细动作数据（可能是团课）" };
   }
-
-  const actions = await env.DB.prepare(
-    `SELECT am.id, am.module_id, am.data_order, am.motion_id, am.max_rm_kg, am.description,
-            e.name AS motion_name, e.image AS motion_image, e.unit, e.unilateral,
-            e.primary_muscles, e.equipment, e.difficulty
-     FROM action_motions am
-     LEFT JOIN exercises e ON e.motion_id = am.motion_id
-     WHERE am.user_id=? AND am.training_id=?
-     ORDER BY am.data_order`,
-  ).bind(ownerId, tid).all<any>();
-
-  const sets = await env.DB.prepare(
-    `SELECT act.action_motion_id, act.required, act.rm_kg, act.times, act.second, act.interval_raw
-     FROM action_sets act
-     WHERE act.user_id=? AND act.action_motion_id IN
-       (SELECT id FROM action_motions WHERE user_id=? AND training_id=?)
-     ORDER BY act.action_motion_id, act.data_order`,
-  ).bind(ownerId, ownerId, tid).all<any>();
 
   const setsByAM = new Map<number, any[]>();
   for (const st of sets.results || []) {

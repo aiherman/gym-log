@@ -1,5 +1,5 @@
 import { Component, type ReactNode, Suspense, lazy, useEffect, useState } from "react";
-import { api } from "../api";
+import { cachedApi, getCached } from "../cache";
 import { BodyMap } from "../components/BodyMap";
 import type { Muscle3DStat } from "../components/BodyMap3D";
 import { Icon } from "../components/Icon";
@@ -66,28 +66,32 @@ interface PRItem { motion_id: number; motion_name: string; date: string; pr_kg: 
 interface ChaseItem { motion_id: number; motion_name: string; peak_kg: number; next_milestone_kg: number; gap_kg: number; days: number; last_date: string }
 interface PRData { new_prs: PRItem[]; new_pr_count: number; chase_list: ChaseItem[] }
 interface Muscles3DData { today: string; week_start: string; muscles: Record<string, Muscle3DStat> }
+interface CCOverview { briefing: Briefing; weekly: Weekly; prs: PRData; muscles_3d?: Muscles3DData }
 
 export default function CommandCenter({ onNavigate }: { onNavigate?: (path: string) => void }) {
-  const [brief, setBrief] = useState<Briefing | null>(null);
-  const [weekly, setWeekly] = useState<Weekly | null>(null);
-  const [prs, setPrs] = useState<PRData | null>(null);
-  const [muscles3D, setMuscles3D] = useState<Muscles3DData | null>(null);
+  const [overview, setOverview] = useState<CCOverview | null>(() => getCached<CCOverview>("/api/cc/overview"));
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([
-      api<Briefing>("/api/cc/briefing"),
-      api<Weekly>("/api/cc/weekly"),
-      api<PRData>("/api/cc/prs"),
-      api<Muscles3DData>("/api/cc/muscles").catch(() => null),
-    ])
-      .then(([b, w, p, m]) => { setBrief(b); setWeekly(w); setPrs(p); setMuscles3D(m); })
-      .catch((e) => setError(e?.message || "加载失败"));
+    let cancelled = false;
+    cachedApi<CCOverview>("/api/cc/overview", { ttlMs: 60_000 })
+      .then((d) => {
+        if (!cancelled) setOverview(d);
+      })
+      .catch((e) => {
+        if (!cancelled && !getCached<CCOverview>("/api/cc/overview")) {
+          setError(e?.message || "加载失败");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (error) return <div className="err">{error}</div>;
-  if (!brief || !weekly || !prs) return <div className="loading">加载中…</div>;
+  if (!overview) return <div className="loading">加载中…</div>;
 
+  const { briefing: brief, weekly, prs, muscles_3d: muscles3D } = overview;
   const nav = (p: string) => onNavigate ? onNavigate(p) : (location.hash = p);
 
   return (

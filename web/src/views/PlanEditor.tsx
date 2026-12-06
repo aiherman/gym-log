@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { cachedApi, getCached } from "../cache";
 import { Icon } from "../components/Icon";
 
 const MODULE_NAMES = ["神经肌肉激活", "主要练习", "辅助练习", "训练恢复"];
@@ -251,24 +252,31 @@ function ExercisePicker({ moduleLabel, alreadyUsed, onSelect, onClose }: {
 }) {
   const [q, setQ] = useState("");
   const [muscle, setMuscle] = useState("");
-  const [muscles, setMuscles] = useState<any[]>([]);
-  const [items, setItems] = useState<any[]>([]);
+  const [muscles, setMuscles] = useState<any[]>(() => getCached<any>("/api/muscles")?.muscles || []);
+  const [items, setItems] = useState<any[]>(() => getCached<any>("/api/exercises?limit=40")?.items || []);
   const [loading, setLoading] = useState(false);
   // 选中的 exercise 完整对象（保序）
   const [selected, setSelected] = useState<any[]>([]);
   const selectedIds = new Set(selected.map((x) => x.id));
 
   useEffect(() => {
-    api<any>("/api/muscles").then((d) => setMuscles(d.muscles));
+    cachedApi<any>("/api/muscles", { ttlMs: 300_000 }).then((d) => setMuscles(d.muscles || []));
   }, []);
 
   useEffect(() => {
+    const isDefault = !q && !muscle;
+    if (isDefault && getCached<any>("/api/exercises?limit=40")) {
+      cachedApi<any>("/api/exercises?limit=40", { ttlMs: 120_000 }).then((d) => setItems(d.items || []));
+      return;
+    }
     const t = setTimeout(() => {
       setLoading(true);
       const p = new URLSearchParams({ limit: "40" });
       if (q) p.set("q", q);
       if (muscle) p.set("muscle", muscle);
-      api<any>(`/api/exercises?${p}`).then((d) => setItems(d.items || [])).finally(() => setLoading(false));
+      const path = `/api/exercises?${p}`;
+      const req = isDefault ? cachedApi<any>(path, { ttlMs: 120_000 }) : api<any>(path);
+      req.then((d) => setItems(d.items || [])).finally(() => setLoading(false));
     }, 250);
     return () => clearTimeout(t);
   }, [q, muscle]);

@@ -2,9 +2,9 @@
  * 超猩（SMC）绑定与同步路由
  */
 import { encryptSmcToken } from "../lib/auth";
-import { errorJson, json, readJsonBody, safeJson } from "../lib/http";
+import { errorJson, json, readJsonBody } from "../lib/http";
 import type { RouteContext, Router } from "../lib/router";
-import { labelUnlabeled, readProgress, smcWhoAmI, startSync, stepSync } from "../services/sync";
+import { labelUnlabeled, publicProgress, readProgress, smcWhoAmI, startSync, stepSync } from "../services/sync";
 
 export function registerSmcRoutes(router: Router) {
   router.post("/api/smc/bind", smcBind);
@@ -96,7 +96,7 @@ async function smcStatus({ env, user, params }: RouteContext): Promise<Response>
   const progress = await readProgress(env, jobId);
   return json({
     job,
-    progress: safeJson(progress),
+    progress: publicProgress(progress),
     done: job.status !== "running",
   });
 }

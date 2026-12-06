@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { invalidateCache } from "../cache";
 import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 import type { WorkoutPlanDetail } from "../types";
@@ -154,6 +155,7 @@ export function FinishTrainingPanel({
         method: "POST",
         body: JSON.stringify(payload),
       });
+      invalidateCache();
       setSavedTrainingId(r.training_id);
     } catch (e: any) {
       setError(e?.data?.message || e?.data?.error || e?.message || "保存失败");

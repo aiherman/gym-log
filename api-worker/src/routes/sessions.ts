@@ -29,66 +29,66 @@ async function listSessions({ env, url, targetUserId }: RouteContext): Promise<R
   if (type) { wheres.push("training_type_label = ?"); binds.push(type); }
   const whereSql = `WHERE ${wheres.join(" AND ")}`;
 
-  const countRow = await env.DB.prepare(`SELECT COUNT(*) AS n FROM sessions ${whereSql}`)
-    .bind(...binds).first<{ n: number }>();
-  const rows = await env.DB.prepare(
-    `SELECT training_id, start_time, end_time, date, month, box_name, class_name, trainer,
-            training_type, training_type_label, order_type,
-            plan_title, plan_series, plan_goal, plan_part, plan_load_type,
-            plan_training_stage, has_detail
-     FROM sessions ${whereSql}
-     ORDER BY start_time DESC LIMIT ? OFFSET ?`,
-  ).bind(...binds, limit, offset).all();
+  const [countRes, rowsRes] = await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM sessions ${whereSql}`).bind(...binds),
+    env.DB.prepare(
+      `SELECT training_id, start_time, end_time, date, month, box_name, class_name, trainer,
+              training_type, training_type_label, order_type,
+              plan_title, plan_series, plan_goal, plan_part, plan_load_type,
+              plan_training_stage, has_detail
+       FROM sessions ${whereSql}
+       ORDER BY start_time DESC LIMIT ? OFFSET ?`,
+    ).bind(...binds, limit, offset),
+  ]);
 
-  return json({ total: countRow?.n ?? 0, limit, offset, items: rows.results || [] });
+  const countRow = (countRes.results?.[0] as { n: number } | undefined) ?? null;
+  return json({ total: countRow?.n ?? 0, limit, offset, items: rowsRes.results || [] });
 }
 
 async function sessionDetail({ env, targetUserId, params }: RouteContext): Promise<Response> {
   const userId = targetUserId!;
   const tid = Number(params[0]);
 
-  const s = await env.DB.prepare("SELECT * FROM sessions WHERE user_id=? AND training_id=?")
-    .bind(userId, tid).first<any>();
-  if (!s) return errorJson("not_found", 404);
-
-  const [body, modules, loadGroups, actions] = await Promise.all([
+  const [sessRes, body, modules, loadGroups, actions, sets] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `SELECT training_id, user_id, start_time, end_time, date, month, box_name, class_name, trainer,
+              training_type, training_type_label, order_type, order_id, checkin, has_detail,
+              plan_id, plan_title, plan_image, plan_series, plan_goal, plan_part, plan_load_type,
+              plan_training_stage, plan_training_total, plan_finish_count, detail_photo, source, synced_at
+       FROM sessions WHERE user_id=? AND training_id=?`,
+    ).bind(userId, tid),
     env.DB.prepare(
       "SELECT body_part, level FROM session_body_load WHERE user_id=? AND training_id=? ORDER BY CASE level WHEN 'high' THEN 0 WHEN 'mid' THEN 1 ELSE 2 END",
-    ).bind(userId, tid).all(),
+    ).bind(userId, tid),
     env.DB.prepare(
       "SELECT id, data_order, module_name FROM modules WHERE user_id=? AND training_id=? ORDER BY data_order",
-    ).bind(userId, tid).all<any>(),
+    ).bind(userId, tid),
     env.DB.prepare(
       "SELECT id, module_id, data_order, group_name, load_type FROM load_groups WHERE user_id=? AND training_id=? ORDER BY data_order",
-    ).bind(userId, tid).all<any>(),
+    ).bind(userId, tid),
     env.DB.prepare(
       `SELECT am.id, am.module_id, am.load_group_id, am.data_order, am.motion_id, am.max_rm_kg, am.max_reps, am.first_set_interval,
               e.name AS motion_name, e.image AS motion_image, e.unit
        FROM action_motions am JOIN exercises e ON e.motion_id = am.motion_id
        WHERE am.user_id=? AND am.training_id=?
        ORDER BY am.data_order`,
-    ).bind(userId, tid).all<any>(),
+    ).bind(userId, tid),
+    env.DB.prepare(
+      `SELECT act.action_motion_id, act.data_order, act.required, act.alternate, act.rm_kg, act.times, act.second, act.interval_raw
+       FROM action_motions am
+       JOIN action_sets act ON act.action_motion_id = am.id
+       WHERE am.user_id=? AND am.training_id=?
+       ORDER BY act.action_motion_id, act.data_order`,
+    ).bind(userId, tid),
   ]);
 
-  const actionList = actions.results || [];
-  const amIdSet = new Set<number>(actionList.map((a) => a.id));
-  const motionIds = [...new Set<number>(actionList.map((a) => Number(a.motion_id)).filter((n) => Number.isFinite(n)))];
+  const s = sessRes.results?.[0];
+  if (!s) return errorJson("not_found", 404);
 
   const setsByAM = new Map<number, any[]>();
-  if (motionIds.length > 0 && s.date) {
-    const placeholders = motionIds.map(() => "?").join(",");
-    const sets = await env.DB.prepare(
-      `SELECT action_motion_id, data_order, required, alternate, rm_kg, times, second, interval_raw
-       FROM action_sets
-       WHERE user_id=? AND motion_id IN (${placeholders}) AND date=?
-       ORDER BY action_motion_id, data_order`,
-    ).bind(userId, ...motionIds, s.date).all<any>();
-
-    for (const row of sets.results || []) {
-      if (!amIdSet.has(row.action_motion_id)) continue;
-      if (!setsByAM.has(row.action_motion_id)) setsByAM.set(row.action_motion_id, []);
-      setsByAM.get(row.action_motion_id)!.push(row);
-    }
+  for (const row of sets.results || []) {
+    if (!setsByAM.has(row.action_motion_id)) setsByAM.set(row.action_motion_id, []);
+    setsByAM.get(row.action_motion_id)!.push(row);
   }
   const amsByLG = new Map<number, any[]>();
   for (const a of actions.results || []) {

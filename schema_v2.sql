@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   PRIMARY KEY (user_id, training_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sess_user_date  ON sessions(user_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_sess_user_start ON sessions(user_id, start_time DESC);
 CREATE INDEX IF NOT EXISTS idx_sess_user_month ON sessions(user_id, month);
 CREATE INDEX IF NOT EXISTS idx_sess_type       ON sessions(user_id, training_type);
 
@@ -201,7 +202,8 @@ CREATE TABLE IF NOT EXISTS load_groups (
   required            INTEGER,
   disabled            INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_lg_module ON load_groups(module_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_lg_module     ON load_groups(module_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_lg_user_train ON load_groups(user_id, training_id, data_order);
 
 -- 动作实例层（原生 actionMotionList）
 CREATE TABLE IF NOT EXISTS action_motions (
@@ -222,9 +224,11 @@ CREATE TABLE IF NOT EXISTS action_motions (
   max_reps            INTEGER,
   first_set_interval  TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_am_load  ON action_motions(load_group_id, data_order);
-CREATE INDEX IF NOT EXISTS idx_am_motion ON action_motions(user_id, motion_id);
-CREATE INDEX IF NOT EXISTS idx_am_date   ON action_motions(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_am_load             ON action_motions(load_group_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_am_motion           ON action_motions(user_id, motion_id);
+CREATE INDEX IF NOT EXISTS idx_am_user_motion_date ON action_motions(user_id, motion_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_am_user_train       ON action_motions(user_id, training_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_am_date             ON action_motions(user_id, date);
 
 -- 组次层（原生 actionList）
 CREATE TABLE IF NOT EXISTS action_sets (
@@ -243,10 +247,10 @@ CREATE TABLE IF NOT EXISTS action_sets (
   interval_max_s      INTEGER,
   date                TEXT NOT NULL                -- 冗余便于按天聚合
 );
-CREATE INDEX IF NOT EXISTS idx_as_motion ON action_sets(motion_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_am          ON action_sets(action_motion_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_as_motion      ON action_sets(motion_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_user_date   ON action_sets(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_as_user_motion ON action_sets(user_id, motion_id, date);
-CREATE INDEX IF NOT EXISTS idx_as_am ON action_sets(action_motion_id, data_order);
-CREATE INDEX IF NOT EXISTS idx_as_user_date ON action_sets(user_id, date);
 
 
 -- ========== 训练计划 ==========
@@ -297,6 +301,18 @@ CREATE TABLE IF NOT EXISTS shared_items (
 );
 CREATE INDEX IF NOT EXISTS idx_shared_kind ON shared_items(kind, is_deleted, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shared_user ON shared_items(user_id, is_deleted, created_at DESC);
+
+
+-- ========== 用户统计与战况室快照缓存 ==========
+
+CREATE TABLE IF NOT EXISTS user_analytics_cache (
+  user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cache_key           TEXT NOT NULL,
+  payload_json        TEXT NOT NULL,
+  computed_date       TEXT NOT NULL,
+  updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, cache_key)
+);
 
 
 -- ========== 视图：常用聚合 ==========

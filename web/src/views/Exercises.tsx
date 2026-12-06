@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { cachedApi, getCached } from "../cache";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import type { Exercise } from "../types";
@@ -15,11 +16,18 @@ const CATEGORY_LABEL: Record<string, string> = {
   assessment: "评估",
 };
 
+const DEFAULT_FIRST_PAGE_PATH = "/api/exercises?limit=36&offset=0";
+
 export default function ExercisesView() {
-  const [muscles, setMuscles] = useState<{ name: string; n: number }[]>([]);
-  const [equipment, setEquipment] = useState<{ name: string; n: number }[]>([]);
-  const [items, setItems] = useState<Exercise[]>([]);
-  const [total, setTotal] = useState(0);
+  const cachedFirstPage = getCached<{ items: Exercise[]; total: number }>(DEFAULT_FIRST_PAGE_PATH);
+  const [muscles, setMuscles] = useState<{ name: string; n: number }[]>(
+    () => getCached<{ muscles: { name: string; n: number }[] }>("/api/muscles")?.muscles || [],
+  );
+  const [equipment, setEquipment] = useState<{ name: string; n: number }[]>(
+    () => getCached<{ equipment: { name: string; n: number }[] }>("/api/equipment")?.equipment || [],
+  );
+  const [items, setItems] = useState<Exercise[]>(() => cachedFirstPage?.items || []);
+  const [total, setTotal] = useState(() => cachedFirstPage?.total || 0);
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
@@ -31,8 +39,10 @@ export default function ExercisesView() {
   const [selected, setSelected] = useState<Exercise | null>(null);
 
   useEffect(() => {
-    api<{ muscles: { name: string; n: number }[] }>("/api/muscles").then((d) => setMuscles(d.muscles));
-    api<{ equipment: { name: string; n: number }[] }>("/api/equipment").then((d) => setEquipment(d.equipment));
+    cachedApi<{ muscles: { name: string; n: number }[] }>("/api/muscles", { ttlMs: 300_000 })
+      .then((d) => setMuscles(d.muscles || []));
+    cachedApi<{ equipment: { name: string; n: number }[] }>("/api/equipment", { ttlMs: 300_000 })
+      .then((d) => setEquipment(d.equipment || []));
   }, []);
 
   useEffect(() => {
@@ -45,14 +55,26 @@ export default function ExercisesView() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    const params = new URLSearchParams({ limit: String(LIMIT), offset: String(offset) });
-    if (debouncedQ) params.set("q", debouncedQ);
-    if (muscle) params.set("muscle", muscle);
-    if (equip) params.set("equipment", equip);
-    if (cat) params.set("category", cat);
+    const isDefaultFirstPage = !debouncedQ && !muscle && !equip && !cat && offset === 0;
+    const path = isDefaultFirstPage
+      ? DEFAULT_FIRST_PAGE_PATH
+      : (() => {
+          const params = new URLSearchParams({ limit: String(LIMIT), offset: String(offset) });
+          if (debouncedQ) params.set("q", debouncedQ);
+          if (muscle) params.set("muscle", muscle);
+          if (equip) params.set("equipment", equip);
+          if (cat) params.set("category", cat);
+          return `/api/exercises?${params}`;
+        })();
 
-    api<{ items: Exercise[]; total: number }>(`/api/exercises?${params}`)
+    const hasCachedDefault = isDefaultFirstPage && Boolean(getCached(DEFAULT_FIRST_PAGE_PATH));
+    if (!hasCachedDefault) setLoading(true);
+
+    const req = isDefaultFirstPage
+      ? cachedApi<{ items: Exercise[]; total: number }>(path, { ttlMs: 120_000 })
+      : api<{ items: Exercise[]; total: number }>(path);
+
+    req
       .then((d) => {
         if (cancelled) return;
         setItems((prev) => (offset === 0 ? d.items : [...prev, ...d.items]));

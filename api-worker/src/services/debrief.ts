@@ -60,32 +60,37 @@ export async function generateSessionDebrief(
   userId: string,
   trainingId: number,
 ): Promise<Response> {
-  const s = await env.DB.prepare(
-    `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
-            training_type_label, trainer, box_name
-     FROM sessions WHERE user_id=? AND training_id=?`,
-  ).bind(userId, trainingId).first<any>();
-  if (!s) return errorJson("not_found", 404);
-
   const weekStart = dateOffsetBjt(-6);
-  const [bodyRows, actionRows, weekBLRows, weekAMRows] = await Promise.all([
+  const [sessRes, bodyRows, actionRows, setRows, weekBLRows, weekAMRows] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
+              training_type_label, trainer, box_name
+       FROM sessions WHERE user_id=? AND training_id=?`,
+    ).bind(userId, trainingId),
     env.DB.prepare(
       "SELECT body_part, level FROM session_body_load WHERE user_id=? AND training_id=?",
-    ).bind(userId, trainingId).all<{ body_part: string; level: string }>(),
+    ).bind(userId, trainingId),
     env.DB.prepare(
       `SELECT am.id, am.motion_id, e.name AS motion_name, e.primary_muscles
        FROM action_motions am
        JOIN exercises e ON e.motion_id = am.motion_id
        WHERE am.user_id=? AND am.training_id=?
        ORDER BY am.data_order`,
-    ).bind(userId, trainingId).all<{ id: number; motion_id: number; motion_name: string; primary_muscles: string | null }>(),
+    ).bind(userId, trainingId),
+    env.DB.prepare(
+      `SELECT act.action_motion_id, act.rm_kg, act.times, act.second
+       FROM action_motions am
+       JOIN action_sets act ON act.action_motion_id = am.id
+       WHERE am.user_id=? AND am.training_id=?
+       ORDER BY act.action_motion_id, act.data_order`,
+    ).bind(userId, trainingId),
     env.DB.prepare(
       `SELECT bl.body_part, bl.level, COUNT(*) AS n
        FROM session_body_load bl
        JOIN sessions s ON s.user_id=bl.user_id AND s.training_id=bl.training_id
        WHERE bl.user_id=? AND s.date >= ?
        GROUP BY bl.body_part, bl.level`,
-    ).bind(userId, weekStart).all<{ body_part: string; level: string; n: number }>(),
+    ).bind(userId, weekStart),
     env.DB.prepare(
       `SELECT e.primary_muscles, COUNT(*) AS n
        FROM action_motions am
@@ -94,28 +99,16 @@ export async function generateSessionDebrief(
        WHERE am.user_id=? AND s.date >= ?
          AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '[]'
        GROUP BY e.primary_muscles`,
-    ).bind(userId, weekStart).all<{ primary_muscles: string; n: number }>(),
+    ).bind(userId, weekStart),
   ]);
 
-  const actionsList = actionRows.results || [];
-  const amIdSet = new Set<number>(actionsList.map((a) => a.id));
-  const motionIds = [...new Set<number>(actionsList.map((a) => Number(a.motion_id)).filter((n) => Number.isFinite(n)))];
+  const s = sessRes.results?.[0];
+  if (!s) return errorJson("not_found", 404);
 
   const setsByAM = new Map<number, { rm_kg: number | null; times: number | null; second: number | null }[]>();
-  if (motionIds.length > 0 && s.date) {
-    const placeholders = motionIds.map(() => "?").join(",");
-    const setRows = await env.DB.prepare(
-      `SELECT action_motion_id, rm_kg, times, second
-       FROM action_sets
-       WHERE user_id=? AND motion_id IN (${placeholders}) AND date=?
-       ORDER BY action_motion_id, data_order`,
-    ).bind(userId, ...motionIds, s.date).all<{ action_motion_id: number; rm_kg: number | null; times: number | null; second: number | null }>();
-
-    for (const r of setRows.results || []) {
-      if (!amIdSet.has(r.action_motion_id)) continue;
-      if (!setsByAM.has(r.action_motion_id)) setsByAM.set(r.action_motion_id, []);
-      setsByAM.get(r.action_motion_id)!.push(r);
-    }
+  for (const r of (setRows.results || []) as { action_motion_id: number; rm_kg: number | null; times: number | null; second: number | null }[]) {
+    if (!setsByAM.has(r.action_motion_id)) setsByAM.set(r.action_motion_id, []);
+    setsByAM.get(r.action_motion_id)!.push(r);
   }
 
   let totalSets = 0;

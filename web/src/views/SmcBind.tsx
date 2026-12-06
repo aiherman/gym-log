@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { api, CurrentUser } from "../api";
+import { invalidateCache } from "../cache";
 import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 
@@ -13,7 +14,8 @@ interface Props {
 interface Progress {
   phase: "listing" | "processing";
   months_total: number; months_done: number;
-  tids_pending: any[]; tids_done: number; tids_total: number;
+  tids_pending?: any[]; tids_pending_count?: number;
+  tids_done: number; tids_total: number;
   new_sessions: number; updated_sessions: number; new_exercises: number;
 }
 
@@ -59,19 +61,26 @@ export default function SmcBindView({ user, onBound, onLogout, embedded }: Props
   const sync = async (kind: "full" | "incremental") => {
     if (kind === "full" && !confirm("全量同步会拉取从 2024-01 至今的全部训练记录，涉及数据较多，预计需要 3~10 分钟。中途可随时点击「停止」，进度会保存，下次继续。\n\n确定要开始吗？")) return;
 
-    setSyncing(true); setError(null); setMsg(null); setProgress(null);
+    setSyncing(true); setError(null); setMsg(null); setProgress(null); setLatestSyncedId(null);
     setPhaseLabel(kind === "full" ? "全量同步中" : "同步最新");
     cancelRef.current = false;
+    let latestProg: Progress | null = null;
     try {
       const startR = await api<any>("/api/smc/sync", { method: "POST", body: JSON.stringify({ kind }) });
       const jobId = startR.job_id;
-      if (startR.progress) setProgress(startR.progress);
+      if (startR.progress) {
+        latestProg = startR.progress;
+        setProgress(startR.progress);
+      }
 
       let done = false;
       while (!done && !cancelRef.current) {
         try {
           const r = await api<any>("/api/smc/sync/step", { method: "POST", body: JSON.stringify({ job_id: jobId }) });
-          if (r.progress) setProgress(r.progress);
+          if (r.progress) {
+            latestProg = r.progress;
+            setProgress(r.progress);
+          }
           if (r.done) {
             done = true;
             if (r.status === "success" || r.progress) {
@@ -93,8 +102,14 @@ export default function SmcBindView({ user, onBound, onLogout, embedded }: Props
         }
         await sleep(150);
       }
+      if ((latestProg?.new_sessions ?? 0) > 0 || (latestProg?.updated_sessions ?? 0) > 0) {
+        invalidateCache();
+      }
       await reload();
     } catch (e: any) {
+      if ((latestProg?.new_sessions ?? 0) > 0 || (latestProg?.updated_sessions ?? 0) > 0) {
+        invalidateCache();
+      }
       setError(e?.data?.message || e?.message || "同步失败");
     } finally {
       setSyncing(false); setPhaseLabel("");

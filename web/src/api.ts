@@ -24,7 +24,7 @@ export function setAsUser(id: string | null) {
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
-    "content-type": "application/json",
+    ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
     ...(opts.headers as Record<string, string> | undefined),
   };
   const t = getToken();

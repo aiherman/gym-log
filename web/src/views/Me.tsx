@@ -1,4 +1,5 @@
 import { CurrentUser, setAsUser, getAsUser } from "../api";
+import { invalidateCache } from "../cache";
 import { Icon } from "../components/Icon";
 
 interface Props {
@@ -15,6 +16,7 @@ export default function MeView({ me, users, onLogout, onOpenAdmin }: Props) {
   const otherUsers = users.filter((u) => u.id !== me.id);
 
   const switchTo = (id: string | null) => {
+    invalidateCache();
     setAsUser(id);
     location.reload();
   };

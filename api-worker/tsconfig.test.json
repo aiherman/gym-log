@@ -12,10 +12,7 @@
     "resolveJsonModule": true
   },
   "include": [
-    "src/env.d.ts",
-    "src/lib/**/*.ts",
-    "src/services/plan-candidates.ts",
-    "src/routes/command-center.ts",
+    "src/**/*.ts",
     "tests/node.d.ts",
     "tests/**/*.test.ts"
   ]

@@ -75,15 +75,8 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
 
   const avoidDays = req.avoid_recent_days ?? 3;
   const recentIds = new Set<number>();
-  if (avoidDays > 0) {
-    const cutoff = dateOffsetBjt(-avoidDays);
-    const recent = await env.DB.prepare(
-      "SELECT DISTINCT motion_id FROM action_motions WHERE user_id=? AND date >= ?",
-    ).bind(userId, cutoff).all<{ motion_id: number }>();
-    for (const r of recent.results || []) recentIds.add(r.motion_id);
-  }
 
-  const allRows = await env.DB.prepare(
+  const allRowsStmt = env.DB.prepare(
     `SELECT e.motion_id AS id, e.name, e.image, e.unit,
             e.primary_muscles, e.secondary_muscles, e.equipment,
             e.movement_pattern, e.category, e.difficulty, e.unilateral, e.total_occurrences,
@@ -91,7 +84,37 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
      FROM exercises e
      LEFT JOIN v_user_exercise_pr pr ON pr.user_id=? AND pr.motion_id=e.motion_id
      WHERE e.primary_muscles IS NOT NULL`,
-  ).bind(userId).all<any>();
+  ).bind(userId);
+
+  const coachFavStmt = env.DB.prepare(
+    `SELECT e.name
+     FROM action_motions am
+     JOIN modules m ON m.id = am.module_id AND m.module_name='主要练习'
+     JOIN exercises e ON e.motion_id = am.motion_id
+     WHERE am.user_id=?
+     GROUP BY e.motion_id, e.name
+     ORDER BY COUNT(*) DESC LIMIT 15`,
+  ).bind(userId);
+
+  const stmts = avoidDays > 0
+    ? [
+        env.DB.prepare("SELECT DISTINCT motion_id FROM action_motions WHERE user_id=? AND date >= ?")
+          .bind(userId, dateOffsetBjt(-avoidDays)),
+        allRowsStmt,
+        coachFavStmt,
+      ]
+    : [allRowsStmt, coachFavStmt];
+
+  const batchRes = await env.DB.batch<any>(stmts);
+  let idx = 0;
+  if (avoidDays > 0) {
+    for (const r of (batchRes[idx++].results || []) as { motion_id: number }[]) {
+      recentIds.add(r.motion_id);
+    }
+  }
+  const allRows = batchRes[idx++];
+  const coachFavMain = batchRes[idx++];
+  const coachFavNames = ((coachFavMain.results || []) as { name: string }[]).map((r) => r.name);
 
   const all: Candidate[] = (allRows.results || []).map((r) => ({
     ...r,
@@ -174,17 +197,6 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
     : D <= 90
     ? { activation_total: 7, smr_min: 4, core_min: 1, main: 5, aux: 2, recovery: 2 }
     : { activation_total: 8, smr_min: 4, core_min: 2, main: 6, aux: 2, recovery: 3 };
-
-  const coachFavMain = await env.DB.prepare(
-    `SELECT e.name
-     FROM action_motions am
-     JOIN modules m ON m.id = am.module_id AND m.module_name='主要练习'
-     JOIN exercises e ON e.motion_id = am.motion_id
-     WHERE am.user_id=?
-     GROUP BY e.motion_id, e.name
-     ORDER BY COUNT(*) DESC LIMIT 15`,
-  ).bind(userId).all<{ name: string }>();
-  const coachFavNames = (coachFavMain.results || []).map((r) => r.name);
 
   const enrich = (arr: Candidate[]) =>
     arr.map((ex) => {

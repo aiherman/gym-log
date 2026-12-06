@@ -43,7 +43,7 @@ async function syncOneUser(env: Env, userId: string): Promise<void> {
       return;
     }
     if (r.done) break;
-    await new Promise((res) => setTimeout(res, 300));
+    await new Promise((res) => setTimeout(res, 100));
   }
 
   await env.DB.prepare("UPDATE users SET last_auto_sync_at=datetime('now') WHERE id=?").bind(userId).run();

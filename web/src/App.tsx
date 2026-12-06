@@ -10,7 +10,8 @@ import MeView from "./views/Me";
 import AdminView from "./views/Admin";
 import InviteView from "./views/Invite";
 import { Icon, IconName } from "./components/Icon";
-import { CurrentUser, fetchMe, setToken, getAsUser, setAsUser, api } from "./api";
+import { CurrentUser, fetchMe, setToken, setAsUser, api } from "./api";
+import { invalidateCache } from "./cache";
 
 type Tab = "home" | "ai" | "plans" | "lib" | "data" | "me";
 
@@ -43,14 +44,20 @@ export default function App() {
   };
   useEffect(() => { reloadMe(); }, []);
 
+  const isAdminRoute = route.startsWith("admin");
+  const firstRouteSeg = route.split("/")[0];
+  const activeTab = (NAV.some((n) => n.key === firstRouteSeg) ? firstRouteSeg : "home") as Tab;
+
   useEffect(() => {
-    if (me?.user.role === "admin") {
+    if (me?.user.role === "admin" && users.length === 0 && (isAdminRoute || activeTab === "me")) {
       api<{ users: any[] }>("/api/admin/users").then((d) => setUsers(d.users)).catch(() => {});
     }
-  }, [me?.user.role]);
+  }, [me?.user.role, isAdminRoute, activeTab, users.length]);
 
   const logout = async () => {
     try { await api("/api/auth/logout", { method: "POST" }); } catch {}
+    invalidateCache();
+    setUsers([]);
     setToken(null); setAsUser(null); setMe(null); location.hash = "";
   };
 

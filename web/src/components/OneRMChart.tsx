@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { cachedApi, getCached } from "../cache";
 
 export interface OneRMMotion {
   motion_id: number;
@@ -18,42 +18,93 @@ interface PRPoint {
   best_set_reps: number;
 }
 
-export function OneRMChart({ selectedMotionId, onSelectMotion }: {
+export function OneRMChart({
+  selectedMotionId,
+  onSelectMotion,
+  initialMotions,
+  disableAutoFetchMotions,
+}: {
   selectedMotionId?: number | null;
   onSelectMotion?: (id: number) => void;
+  initialMotions?: OneRMMotion[];
+  disableAutoFetchMotions?: boolean;
 }) {
-  const [motions, setMotions] = useState<OneRMMotion[]>([]);
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const [motions, setMotions] = useState<OneRMMotion[]>(() => {
+    if (initialMotions !== undefined) return initialMotions;
+    return getCached<{ items: OneRMMotion[] }>("/api/stats/1rm-motions")?.items || [];
+  });
+  const [activeId, setActiveId] = useState<number | null>(
+    () => selectedMotionId ?? initialMotions?.[0]?.motion_id ?? null,
+  );
   const [series, setSeries] = useState<PRPoint[]>([]);
   const [loading, setLoading] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useEffect(() => {
-    api<{ items: OneRMMotion[] }>("/api/stats/1rm-motions")
+    if (initialMotions !== undefined) {
+      setMotions(initialMotions);
+      if (initialMotions.length > 0) {
+        setActiveId((prev) => {
+          if (selectedMotionId && initialMotions.some((m) => m.motion_id === selectedMotionId)) {
+            return selectedMotionId;
+          }
+          if (prev && initialMotions.some((m) => m.motion_id === prev)) {
+            return prev;
+          }
+          return initialMotions[0].motion_id;
+        });
+      }
+      return;
+    }
+    if (disableAutoFetchMotions) return;
+
+    let cancelled = false;
+    cachedApi<{ items: OneRMMotion[] }>("/api/stats/1rm-motions", { ttlMs: 60_000 })
       .then((d) => {
+        if (cancelled) return;
         const list = d.items || [];
         setMotions(list);
-        if (list.length > 0 && !activeId) {
-          setActiveId(list[0].motion_id);
+        if (list.length > 0) {
+          setActiveId((prev) => prev ?? list[0].motion_id);
         }
       })
       .catch(() => {});
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [initialMotions, disableAutoFetchMotions, selectedMotionId]);
 
   useEffect(() => {
     if (selectedMotionId && selectedMotionId !== activeId) {
       setActiveId(selectedMotionId);
     }
-  }, [selectedMotionId]);
+  }, [selectedMotionId, activeId]);
 
   useEffect(() => {
     if (!activeId) return;
-    setLoading(true);
+    let cancelled = false;
+    const url = `/api/stats/pr/${activeId}`;
+    const hit = getCached<{ motion_id: number; series: PRPoint[] }>(url);
+    if (hit) {
+      setSeries(hit.series || []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setHoverIdx(null);
-    api<{ motion_id: number; series: PRPoint[] }>(`/api/stats/pr/${activeId}`)
-      .then((d) => setSeries(d.series || []))
-      .catch(() => setSeries([]))
-      .finally(() => setLoading(false));
+    cachedApi<{ motion_id: number; series: PRPoint[] }>(url, { ttlMs: 60_000 })
+      .then((d) => {
+        if (!cancelled) setSeries(d.series || []);
+      })
+      .catch(() => {
+        if (!cancelled && !hit) setSeries([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeId]);
 
   if (motions.length === 0) return null;

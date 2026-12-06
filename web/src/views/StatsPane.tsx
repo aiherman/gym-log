@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
-import { OneRMChart } from "../components/OneRMChart";
+import { cachedApi, getCached } from "../cache";
+import { OneRMChart, type OneRMMotion } from "../components/OneRMChart";
 
 interface MonthlyStat {
   month: string;
@@ -56,27 +56,40 @@ interface TopTrainerItem {
   last_date: string;
 }
 
+interface StatsOverview {
+  monthly: MonthlyStat[];
+  body_part: BodyLoadStat[];
+  muscles: MuscleStat[];
+  strength_growth: { upper: GrowthItem[]; lower: GrowthItem[] };
+  hot_motions: { upper: HotMotionItem[]; lower: HotMotionItem[] };
+  top_classes: TopClassItem[];
+  top_trainers: TopTrainerItem[];
+  one_rm_motions?: OneRMMotion[];
+}
+
 export default function StatsPane() {
-  const [monthly, setMonthly] = useState<MonthlyStat[]>([]);
-  const [body, setBody] = useState<BodyLoadStat[]>([]);
-  const [muscles, setMuscles] = useState<MuscleStat[]>([]);
-  const [growth, setGrowth] = useState<{ upper: GrowthItem[]; lower: GrowthItem[] }>({ upper: [], lower: [] });
-  const [hot, setHot] = useState<{ upper: HotMotionItem[]; lower: HotMotionItem[] }>({ upper: [], lower: [] });
-  const [classes, setClasses] = useState<TopClassItem[]>([]);
-  const [trainers, setTrainers] = useState<TopTrainerItem[]>([]);
+  const [data, setData] = useState<StatsOverview | null>(() => getCached<StatsOverview>("/api/stats/overview"));
   const [selected1RMId, setSelected1RMId] = useState<number | null>(null);
 
   useEffect(() => {
-    api<{ items: MonthlyStat[] }>("/api/stats/monthly").then((d) => setMonthly(d.items || [])).catch(() => {});
-    api<{ items: BodyLoadStat[] }>("/api/stats/body-part").then((d) => setBody(d.items || [])).catch(() => {});
-    api<{ muscles: MuscleStat[] }>("/api/muscles").then((d) => setMuscles(d.muscles || [])).catch(() => {});
-    api<{ upper: GrowthItem[]; lower: GrowthItem[] }>("/api/stats/strength-growth")
-      .then((d) => setGrowth({ upper: d.upper || [], lower: d.lower || [] })).catch(() => {});
-    api<{ upper: HotMotionItem[]; lower: HotMotionItem[] }>("/api/stats/hot-motions")
-      .then((d) => setHot({ upper: d.upper || [], lower: d.lower || [] })).catch(() => {});
-    api<{ items: TopClassItem[] }>("/api/stats/top-classes").then((d) => setClasses(d.items || [])).catch(() => {});
-    api<{ items: TopTrainerItem[] }>("/api/stats/top-trainers").then((d) => setTrainers(d.items || [])).catch(() => {});
+    let cancelled = false;
+    cachedApi<StatsOverview>("/api/stats/overview", { ttlMs: 60_000 })
+      .then((d) => {
+        if (!cancelled) setData(d);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const monthly = data?.monthly || [];
+  const body = data?.body_part || [];
+  const muscles = data?.muscles || [];
+  const growth = data?.strength_growth || { upper: [], lower: [] };
+  const hot = data?.hot_motions || { upper: [], lower: [] };
+  const classes = data?.top_classes || [];
+  const trainers = data?.top_trainers || [];
 
   const totalSessions = monthly.reduce((s, m) => s + (m.session_count || 0), 0);
   const totalPT = monthly.reduce((s, m) => s + (m.pt_count || 0), 0);
@@ -167,7 +180,12 @@ export default function StatsPane() {
 
       <div className="slabel">估算 1RM 曲线 ESTIMATED 1RM</div>
       <div className="growth-sub">Epley 公式估算单次最大重量（实线）· 实际最大负重（虚线）</div>
-      <OneRMChart selectedMotionId={selected1RMId} onSelectMotion={setSelected1RMId} />
+      <OneRMChart
+        selectedMotionId={selected1RMId}
+        onSelectMotion={setSelected1RMId}
+        initialMotions={data?.one_rm_motions}
+        disableAutoFetchMotions
+      />
 
       {(growth.upper.length > 0 || growth.lower.length > 0) && (
         <>
