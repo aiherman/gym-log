@@ -24,6 +24,22 @@ export function registerCommandCenterRoutes(router: Router) {
   router.get("/api/cc/muscles", ({ env, targetUserId }) => ccMuscles(env, targetUserId!));
 }
 
+function histActionMusclesStmt(db: D1Database, userId: string) {
+  return db.prepare(
+    `WITH am_last AS (
+       SELECT motion_id, MAX(date) AS last_date
+       FROM action_motions
+       WHERE user_id=?
+       GROUP BY motion_id
+     )
+     SELECT e.primary_muscles, MAX(a.last_date) AS last_date
+     FROM am_last a
+     JOIN exercises e ON e.motion_id=a.motion_id
+     WHERE e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
+     GROUP BY e.primary_muscles`,
+  ).bind(userId);
+}
+
 function briefingStmts(db: D1Database, userId: string, today: string, threeAgo: string) {
   return [
     db.prepare("SELECT DISTINCT date FROM sessions WHERE user_id=? ORDER BY date ASC").bind(userId),
@@ -36,9 +52,8 @@ function briefingStmts(db: D1Database, userId: string, today: string, threeAgo: 
     db.prepare(
       `SELECT DISTINCT e.primary_muscles
        FROM action_motions am
-       JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
        JOIN exercises e ON e.motion_id=am.motion_id
-       WHERE am.user_id=? AND s.date >= ? AND s.date < ?
+       WHERE am.user_id=? AND am.date >= ? AND am.date < ?
          AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'`,
     ).bind(userId, threeAgo, today),
     db.prepare(
@@ -48,14 +63,7 @@ function briefingStmts(db: D1Database, userId: string, today: string, threeAgo: 
        WHERE bl.user_id=? AND bl.level IN ('high','mid')
        GROUP BY bl.body_part`,
     ).bind(userId),
-    db.prepare(
-      `SELECT e.primary_muscles, MAX(s.date) AS last_date
-       FROM action_motions am
-       JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
-       JOIN exercises e ON e.motion_id=am.motion_id
-       WHERE am.user_id=? AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
-       GROUP BY e.primary_muscles`,
-    ).bind(userId),
+    histActionMusclesStmt(db, userId),
   ];
 }
 
@@ -193,9 +201,8 @@ function weekActionMusclesStmt(db: D1Database, userId: string, weekStartStr: str
   return db.prepare(
     `SELECT e.primary_muscles, e.secondary_muscles, COUNT(*) AS n
      FROM action_motions am
-     JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
      JOIN exercises e ON e.motion_id=am.motion_id
-     WHERE am.user_id=? AND s.date >= ? AND s.date <= ?
+     WHERE am.user_id=? AND am.date >= ? AND am.date <= ?
        AND ((e.primary_muscles IS NOT NULL AND e.primary_muscles != '[]')
          OR (e.secondary_muscles IS NOT NULL AND e.secondary_muscles != '[]'))
      GROUP BY e.primary_muscles, e.secondary_muscles`,
@@ -259,14 +266,19 @@ function buildWeeklyData(
 
 function prDayRowsStmt(db: D1Database, userId: string) {
   return db.prepare(
-    `SELECT e.name AS motion_name,
-            MIN(a.motion_id) AS motion_id,
-            a.date,
-            MAX(a.rm_kg) AS day_max
-     FROM action_sets a
-     JOIN exercises e ON e.motion_id = a.motion_id
-     WHERE a.user_id=? AND a.rm_kg > 0 AND e.name IS NOT NULL AND e.name != ''
-     GROUP BY e.name, a.date`,
+    `WITH by_md AS (
+       SELECT motion_id, date, MAX(rm_kg) AS day_max
+       FROM action_sets
+       WHERE user_id=? AND rm_kg > 0
+       GROUP BY motion_id, date
+     )
+     SELECT e.name AS motion_name,
+            d.motion_id,
+            d.date,
+            d.day_max
+     FROM by_md d
+     JOIN exercises e ON e.motion_id = d.motion_id
+     WHERE e.name IS NOT NULL AND e.name != ''`,
   ).bind(userId);
 }
 
@@ -276,7 +288,7 @@ export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
     {
       motion_id: number;
       motion_name: string;
-      days: number;
+      dates: Set<string>;
       last_date: string;
       peak_kg: number;
       pre_max: number;
@@ -292,7 +304,7 @@ export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
       cur = {
         motion_id: r.motion_id,
         motion_name: r.motion_name,
-        days: 0,
+        dates: new Set<string>(),
         last_date: r.date,
         peak_kg: 0,
         pre_max: 0,
@@ -300,7 +312,7 @@ export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
       };
       byMotion.set(r.motion_name, cur);
     }
-    cur.days += 1;
+    cur.dates.add(r.date);
     if (r.motion_id < cur.motion_id) cur.motion_id = r.motion_id;
     if (r.date > cur.last_date) cur.last_date = r.date;
     if (kg > cur.peak_kg) cur.peak_kg = kg;
@@ -335,7 +347,7 @@ export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
     .slice(0, 5);
 
   const chaseCandidates = [...byMotion.values()]
-    .filter((m) => m.days >= 3 && m.peak_kg >= 20)
+    .filter((m) => m.dates.size >= 3 && m.peak_kg >= 20)
     .map((m) => {
       const peak = m.peak_kg;
       const nextMilestone = Math.ceil((peak + 0.01) / 5) * 5;
@@ -346,7 +358,7 @@ export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
         peak_kg: peak,
         next_milestone_kg: nextMilestone,
         gap_kg: gap,
-        days: m.days,
+        days: m.dates.size,
         last_date: m.last_date,
       };
     })
@@ -364,11 +376,10 @@ export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
 
 function recentExerciseStmt(db: D1Database, userId: string, recentStart: string) {
   return db.prepare(
-    `SELECT e.name AS motion_name, e.primary_muscles, MAX(s.date) AS last_date
+    `SELECT e.name AS motion_name, e.primary_muscles, MAX(am.date) AS last_date
      FROM action_motions am
-     JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
      JOIN exercises e ON e.motion_id=am.motion_id
-     WHERE am.user_id=? AND s.date >= ?
+     WHERE am.user_id=? AND am.date >= ?
        AND e.name IS NOT NULL AND e.name != ''
        AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
      GROUP BY e.name, e.primary_muscles
@@ -469,9 +480,8 @@ export async function ccWeekly(env: { DB: D1Database }, userId: string): Promise
     env.DB.prepare(
       `SELECT e.primary_muscles, COUNT(*) AS n
        FROM action_motions am
-       JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
        JOIN exercises e ON e.motion_id=am.motion_id
-       WHERE am.user_id=? AND s.date >= ? AND s.date <= ?
+       WHERE am.user_id=? AND am.date >= ? AND am.date <= ?
          AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '[]'
        GROUP BY e.primary_muscles`,
     ).bind(userId, weekStartStr, todayStr),
@@ -502,14 +512,7 @@ export async function ccMuscles(env: { DB: D1Database }, userId: string): Promis
   const res = await env.DB.batch<any>([
     weekActionMusclesStmt(env.DB, userId, weekStart, today),
     weekBodyLoadStmt(env.DB, userId, weekStart, today),
-    env.DB.prepare(
-      `SELECT e.primary_muscles, MAX(s.date) AS last_date
-       FROM action_motions am
-       JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
-       JOIN exercises e ON e.motion_id=am.motion_id
-       WHERE am.user_id=? AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
-       GROUP BY e.primary_muscles`,
-    ).bind(userId),
+    histActionMusclesStmt(env.DB, userId),
     env.DB.prepare(
       `SELECT bl.body_part, MAX(s.date) AS last_date
        FROM session_body_load bl

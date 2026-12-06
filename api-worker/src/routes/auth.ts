@@ -5,6 +5,7 @@ import type { Env } from "../env";
 import { generateSessionToken, hashPassword, uuid, verifyPassword } from "../lib/auth";
 import { formatUtcSqlDatetime } from "../lib/date";
 import { errorJson, json, readJsonBody, safeJson } from "../lib/http";
+import { invalidateAuthToken } from "../lib/middleware";
 import type { RouteContext, Router } from "../lib/router";
 
 const SESSION_DAYS = 30;
@@ -109,6 +110,7 @@ async function logout({ request, env }: RouteContext): Promise<Response> {
   const m = auth.match(/^Bearer\s+(sess_[a-f0-9]{64})$/i);
   if (m) {
     await env.DB.prepare("DELETE FROM auth_sessions WHERE token=?").bind(m[1]).run();
+    invalidateAuthToken(env.DB, m[1]);
   }
   return json({ ok: true });
 }

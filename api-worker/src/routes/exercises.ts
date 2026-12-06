@@ -11,11 +11,22 @@ export interface EnumStatItem {
   n: number;
 }
 
+export interface ExerciseCatalogResponse {
+  total: number;
+  items: Record<string, unknown>[];
+  muscles: EnumStatItem[];
+  equipment: EnumStatItem[];
+}
+
 const ENUM_TTL_MS = 5 * 60 * 1000;
 let enumCacheEpoch = 0;
 const enumCacheByDb = new WeakMap<
   D1Database,
   Map<string, { value: EnumStatItem[]; expiresAt: number; epoch: number }>
+>();
+const catalogCacheByDb = new WeakMap<
+  D1Database,
+  { value: ExerciseCatalogResponse; expiresAt: number; epoch: number }
 >();
 
 export function clearExerciseEnumCache(): void {
@@ -24,6 +35,7 @@ export function clearExerciseEnumCache(): void {
 
 export function registerExerciseRoutes(router: Router) {
   router.get("/api/exercises", listExercises);
+  router.get("/api/exercises/catalog", exerciseCatalog);
   router.get(/^\/api\/exercises\/(\d+)$/, exerciseDetail);
   router.get("/api/muscles", async ({ env }) =>
     json({ muscles: await getMuscleStats(env) }, 200, { "cache-control": "private, max-age=300" }),
@@ -31,6 +43,75 @@ export function registerExerciseRoutes(router: Router) {
   router.get("/api/equipment", async ({ env }) =>
     json({ equipment: await getEquipmentStats(env) }, 200, { "cache-control": "private, max-age=300" }),
   );
+}
+
+async function exerciseCatalog({ env }: RouteContext): Promise<Response> {
+  const catalog = await getExerciseCatalog(env);
+  return json(catalog, 200, { "cache-control": "private, max-age=300" });
+}
+
+export async function getExerciseCatalog(env: { DB: D1Database }): Promise<ExerciseCatalogResponse> {
+  const now = Date.now();
+  const hit = catalogCacheByDb.get(env.DB);
+  if (hit && hit.epoch === enumCacheEpoch && hit.expiresAt > now) {
+    return hit.value;
+  }
+
+  const rows = await env.DB.prepare(
+    `SELECT motion_id AS id, name, image, image_origin, unit, root_id,
+            total_occurrences, first_seen_date, last_seen_date,
+            primary_muscles, secondary_muscles, equipment, movement_pattern, category, difficulty, unilateral
+     FROM exercises
+     ORDER BY total_occurrences DESC, name ASC`,
+  ).all<Record<string, unknown>>();
+
+  const items = (rows.results || []).map(inflateExercise);
+  const muscleCounts = new Map<string, number>();
+  const equipCounts = new Map<string, number>();
+
+  for (const item of items) {
+    if (Array.isArray(item.primary_muscles)) {
+      for (const m of item.primary_muscles) {
+        if (typeof m === "string" && m) {
+          muscleCounts.set(m, (muscleCounts.get(m) || 0) + 1);
+        }
+      }
+    }
+    if (Array.isArray(item.equipment)) {
+      for (const eq of item.equipment) {
+        if (typeof eq === "string" && eq) {
+          equipCounts.set(eq, (equipCounts.get(eq) || 0) + 1);
+        }
+      }
+    }
+  }
+
+  const muscles: EnumStatItem[] = [...muscleCounts.entries()]
+    .map(([name, n]) => ({ name, n }))
+    .sort((a, b) => b.n - a.n);
+  const equipment: EnumStatItem[] = [...equipCounts.entries()]
+    .map(([name, n]) => ({ name, n }))
+    .sort((a, b) => b.n - a.n);
+
+  const catalog: ExerciseCatalogResponse = {
+    total: items.length,
+    items,
+    muscles,
+    equipment,
+  };
+
+  const expiresAt = now + ENUM_TTL_MS;
+  catalogCacheByDb.set(env.DB, { value: catalog, expiresAt, epoch: enumCacheEpoch });
+
+  let dbMap = enumCacheByDb.get(env.DB);
+  if (!dbMap) {
+    dbMap = new Map();
+    enumCacheByDb.set(env.DB, dbMap);
+  }
+  dbMap.set("primary_muscles", { value: muscles, expiresAt, epoch: enumCacheEpoch });
+  dbMap.set("equipment", { value: equipment, expiresAt, epoch: enumCacheEpoch });
+
+  return catalog;
 }
 
 export async function getMuscleStats(env: { DB: D1Database }): Promise<EnumStatItem[]> {

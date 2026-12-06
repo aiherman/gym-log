@@ -7,10 +7,14 @@ import type { D1Database, D1PreparedStatement, D1Result, Env, ExecutionContext }
 import { buildRouter } from "../src/index";
 import { encryptSmcToken } from "../src/lib/auth";
 import { dateOffsetBjt, todayBjt } from "../src/lib/date";
+import { classifyPrimaryMusclesZone, zoneSqlExpr } from "../src/lib/domain";
+import { clearAuthCache } from "../src/lib/middleware";
 import { loadSessionPlanData } from "../src/lib/session-plan";
+import { computePRsAndChase } from "../src/routes/command-center";
 import { clearExerciseEnumCache } from "../src/routes/exercises";
 import { createSelfTraining } from "../src/routes/self-training";
-import { statsHotMotions, statsMonthly, statsStrengthGrowth } from "../src/routes/stats";
+import { clearShareCache } from "../src/routes/shares";
+import { computeStrengthGrowth, statsHotMotions, statsMonthly, statsStrengthGrowth } from "../src/routes/stats";
 import { insertSessionsBatch, startSync, stepSync } from "../src/services/sync";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
@@ -345,7 +349,7 @@ test("sessionDetail excludes raw_detail_json, preserves hierarchy, and batches D
   );
   assert.equal(debriefResp.status, 200);
   const debrief = (await debriefResp.json()) as any;
-  assert.equal(counters.singleExecs, 1); // 1 auth query
+  assert.equal(counters.singleExecs, 0); // auth served from in-memory cache
   assert.equal(counters.batchCalls, 1); // 1 batch for all 6 debrief queries
   assert.equal(debrief.metrics.exercise_count, 1);
   assert.equal(debrief.metrics.total_volume_kg, 600);
@@ -441,7 +445,7 @@ test("stats SQL rewrites, overview endpoints, snapshot cache hit/miss/rollover/i
   assert.ok(statsBody1.one_rm_motions.some((m: any) => m.motion_name === "杠铃深蹲"));
   assert.equal(counters.batchCalls, 1);
 
-  // 2nd GET /api/stats/overview -> D1 cache hit (no batch, only auth + cache read; muscles served from memory cache)
+  // 2nd GET /api/stats/overview -> Auth cache hit + D1 analytics cache hit (only 1 user_analytics_cache read)
   resetCounters();
   const statsResp2 = await router.handle(
     new Request("https://api.example.com/api/stats/overview", {
@@ -455,7 +459,7 @@ test("stats SQL rewrites, overview endpoints, snapshot cache hit/miss/rollover/i
   const statsBody2 = (await statsResp2.json()) as any;
   assert.deepEqual(statsBody2, statsBody1);
   assert.equal(counters.batchCalls, 0);
-  assert.equal(counters.singleExecs, 2); // 1 auth + 1 user_analytics_cache hit
+  assert.equal(counters.singleExecs, 1);
 
   // Cross-day rollover invalidates snapshot cache
   rawDb.prepare("UPDATE user_analytics_cache SET computed_date = '2020-01-01' WHERE user_id='u1'").run();
@@ -495,7 +499,7 @@ test("stats SQL rewrites, overview endpoints, snapshot cache hit/miss/rollover/i
   assert.ok(ccBody1.muscles_3d?.muscles?.rectus_femoris?.volume_7d > 0);
   assert.equal(counters.batchCalls, 1);
 
-  // 2nd GET /api/cc/overview -> cache hit
+  // 2nd GET /api/cc/overview -> Auth cache hit + D1 analytics cache hit
   resetCounters();
   const ccResp2 = await router.handle(
     new Request("https://api.example.com/api/cc/overview", {
@@ -508,7 +512,7 @@ test("stats SQL rewrites, overview endpoints, snapshot cache hit/miss/rollover/i
   assert.equal(ccResp2.status, 200);
   assert.deepEqual(await ccResp2.json(), ccBody1);
   assert.equal(counters.batchCalls, 0);
-  assert.equal(counters.singleExecs, 2);
+  assert.equal(counters.singleExecs, 1);
 
   // Write via createSelfTraining invalidates user_analytics_cache
   const selfResp = await createSelfTraining(
@@ -802,3 +806,404 @@ test("createSelfTraining writes multi-module workout in <= 6 batch calls and inv
 
   rawDb.close();
 });
+
+test("auth memory cache eliminates repeated D1 lookups and invalidates on logout, password reset, and smc bind", async () => {
+  const { rawDb, db, counters, resetCounters } = createSqliteD1();
+  const { token1, token2 } = seedBaseUsersAndExercises(rawDb);
+  clearAuthCache(db);
+
+  const keyBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) keyBytes[i] = i + 5;
+  const smcKeyB64 = btoa(String.fromCharCode(...keyBytes));
+  const env = createTestEnv(db, smcKeyB64);
+  const router = buildRouter();
+  const { ctx } = createFakeCtx();
+
+  const futureExp = new Date(Date.now() + 86400_000 * 10).toISOString().slice(0, 19).replace("T", " ");
+  const adminToken = "sess_" + "a".repeat(64);
+  rawDb.prepare(
+    "INSERT INTO users (id, email, display_name, password_hash, password_salt, role) VALUES ('admin1', 'admin@example.com', 'Admin', 'h', 's', 'admin')",
+  ).run();
+  rawDb.prepare("INSERT INTO auth_sessions (token, user_id, expires_at) VALUES (?, 'admin1', ?)").run(adminToken, futureExp);
+
+  // 1st request -> 1 D1 query for auth (plans list is 1 query)
+  resetCounters();
+  const r1 = await router.handle(
+    new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(r1.status, 200);
+  assert.equal(counters.singleExecs, 2); // 1 auth + 1 listPlans
+
+  // 2nd request -> 0 D1 query for auth (only 1 listPlans query)
+  resetCounters();
+  const r2 = await router.handle(
+    new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(r2.status, 200);
+  assert.equal(counters.singleExecs, 1);
+
+  // Logout invalidates token1 immediately
+  const logoutResp = await router.handle(
+    new Request("https://api.example.com/api/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token1}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(logoutResp.status, 200);
+  const afterLogout = await router.handle(
+    new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(afterLogout.status, 401);
+
+  // Warm cache for token2, then reset password via admin -> token2 invalidated
+  await router.handle(
+    new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token2}` } }),
+    env,
+    ctx,
+  );
+  const resetResp = await router.handle(
+    new Request("https://api.example.com/api/admin/users/u2/reset-password", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ new_password: "newpassword123" }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(resetResp.status, 200);
+  const afterReset = await router.handle(
+    new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token2}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(afterReset.status, 401);
+
+  // Re-issue token for u1, warm auth cache, bind SMC -> auth cache invalidated & reflects new smc_user_id
+  const token1New = "sess_" + "b".repeat(64);
+  rawDb.prepare("INSERT INTO auth_sessions (token, user_id, expires_at) VALUES (?, 'u1', ?)").run(token1New, futureExp);
+  const meBefore = (await (
+    await router.handle(
+      new Request("https://api.example.com/api/auth/me", { headers: { Authorization: `Bearer ${token1New}` } }),
+      env,
+      ctx,
+    )
+  ).json()) as any;
+  assert.equal(meBefore.user.smc_user_id, null);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    Response.json({
+      code: 0,
+      data: {
+        userInfo: { userId: 987654, userAvatarUrl: "https://img.example.com/a.png" },
+        authInfo: { authScopes: ["base"], authorizedAt: 1700000000, lastUsedAt: 1700000100 },
+      },
+    })) as typeof fetch;
+  try {
+    const bindResp = await router.handle(
+      new Request("https://api.example.com/api/smc/bind", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token1New}`, "content-type": "application/json" },
+        body: JSON.stringify({ token: "smc_tok_123" }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(bindResp.status, 200);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  const meAfter = (await (
+    await router.handle(
+      new Request("https://api.example.com/api/auth/me", { headers: { Authorization: `Bearer ${token1New}` } }),
+      env,
+      ctx,
+    )
+  ).json()) as any;
+  assert.equal(meAfter.user.smc_user_id, 987654);
+
+  rawDb.close();
+});
+
+test("exercise catalog endpoint caches full catalog and enums and clears via clearExerciseEnumCache", async () => {
+  const { rawDb, db, counters, resetCounters } = createSqliteD1();
+  const { token1 } = seedBaseUsersAndExercises(rawDb);
+  clearExerciseEnumCache();
+  clearAuthCache(db);
+  const env = createTestEnv(db);
+  const router = buildRouter();
+  const { ctx } = createFakeCtx();
+
+  // Warm auth cache first
+  await router.handle(
+    new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+
+  // 1st catalog request -> 1 D1 query
+  resetCounters();
+  const res1 = await router.handle(
+    new Request("https://api.example.com/api/exercises/catalog", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get("cache-control"), "private, max-age=300");
+  const body1 = (await res1.json()) as any;
+  assert.equal(body1.total, 4);
+  assert.equal(body1.items.length, 4);
+  assert.equal(body1.muscles[0].name, "胸大肌");
+  assert.equal(body1.muscles[0].n, 2);
+  assert.equal(body1.equipment[0].name, "杠铃");
+  assert.equal(body1.equipment[0].n, 2);
+  assert.equal(counters.singleExecs, 1);
+
+  // 2nd catalog request + /api/muscles + /api/equipment -> 0 D1 queries!
+  resetCounters();
+  const res2 = await router.handle(
+    new Request("https://api.example.com/api/exercises/catalog", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  const resMuscles = await router.handle(
+    new Request("https://api.example.com/api/muscles", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  const resEquip = await router.handle(
+    new Request("https://api.example.com/api/equipment", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(res2.status, 200);
+  assert.equal(resMuscles.status, 200);
+  assert.equal(resEquip.status, 200);
+  assert.deepEqual(await res2.json(), body1);
+  assert.deepEqual(((await resMuscles.json()) as any).muscles, body1.muscles);
+  assert.deepEqual(((await resEquip.json()) as any).equipment, body1.equipment);
+  assert.equal(counters.singleExecs, 0);
+
+  // Clear cache and insert a new exercise -> re-fetches 1 D1 query
+  clearExerciseEnumCache();
+  rawDb.prepare(
+    "INSERT INTO exercises (motion_id, name, primary_muscles, equipment, total_occurrences) VALUES (105, '哑铃飞鸟', '[\"胸大肌\"]', '[\"哑铃\"]', 5)",
+  ).run();
+  resetCounters();
+  const res3 = await router.handle(
+    new Request("https://api.example.com/api/exercises/catalog", { headers: { Authorization: `Bearer ${token1}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(res3.status, 200);
+  const body3 = (await res3.json()) as any;
+  assert.equal(body3.total, 5);
+  assert.equal(counters.singleExecs, 1);
+
+  rawDb.close();
+});
+
+test("share detail cache eliminates repeated 4-table queries, accelerates saveShareAsPlan, and invalidates on delete", async () => {
+  const { rawDb, db, counters, resetCounters } = createSqliteD1();
+  const { token1, token2 } = seedBaseUsersAndExercises(rawDb);
+  clearShareCache(db);
+  clearAuthCache(db);
+  const env = createTestEnv(db);
+  const router = buildRouter();
+  const { ctx, flush } = createFakeCtx();
+
+  rawDb.prepare(
+    `INSERT INTO sessions (training_id, user_id, start_time, date, month, class_name, trainer, training_type, training_type_label, order_type, has_detail, plan_title, plan_part)
+     VALUES (6001, 'u1', '2026-12-01 10:00:00', '2026-12-01', '2026-12', '私教课', '教练A', 3, '私教', 20, 1, '增肌-胸', '胸')`,
+  ).run();
+  const modId = Number(rawDb.prepare("INSERT INTO modules (user_id, training_id, data_order, module_name) VALUES ('u1', 6001, 0, '主要练习')").run().lastInsertRowid);
+  const lgId = Number(rawDb.prepare("INSERT INTO load_groups (user_id, training_id, module_id, data_order, group_name) VALUES ('u1', 6001, ?, 0, '抗阻力')").run(modId).lastInsertRowid);
+  const amId = Number(rawDb.prepare("INSERT INTO action_motions (user_id, training_id, module_id, load_group_id, motion_id, data_order, date) VALUES ('u1', 6001, ?, ?, 101, 0, '2026-12-01')").run(modId, lgId).lastInsertRowid);
+  rawDb.prepare("INSERT INTO action_sets (user_id, action_motion_id, motion_id, data_order, required, rm_kg, times, interval_raw, date) VALUES ('u1', ?, 101, 0, 1, 70, 8, '90', '2026-12-01')").run(amId);
+
+  const shareId = Number(
+    rawDb.prepare(
+      `INSERT INTO shared_items (user_id, kind, training_id, title, description, plan_title, plan_part, session_date)
+       VALUES ('u1', 'pt_session', 6001, '胸肌炸裂课', '超顶', '增肌-胸', '胸', '2026-12-01')`,
+    ).run().lastInsertRowid,
+  );
+
+  // Warm auth cache for token1 & token2
+  await router.handle(new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token1}` } }), env, ctx);
+  await router.handle(new Request("https://api.example.com/api/plans", { headers: { Authorization: `Bearer ${token2}` } }), env, ctx);
+
+  // 1st GET /api/shares/:id -> 1 query for shared_items + 1 batch (4 tables) + 1 waitUntil view_count update
+  resetCounters();
+  const g1 = await router.handle(
+    new Request(`https://api.example.com/api/shares/${shareId}`, { headers: { Authorization: `Bearer ${token2}` } }),
+    env,
+    ctx,
+  );
+  await flush();
+  assert.equal(g1.status, 200);
+  const d1 = (await g1.json()) as any;
+  assert.equal(d1.view_count, 1);
+  assert.equal(d1.modules[0].items[0].id, 101);
+  assert.equal(counters.batchCalls, 1);
+  assert.equal(counters.singleExecs, 2); // 1 SELECT shared_items + 1 waitUntil UPDATE view_count
+
+  // 2nd GET /api/shares/:id -> 0 read queries, only 1 waitUntil UPDATE view_count!
+  resetCounters();
+  const g2 = await router.handle(
+    new Request(`https://api.example.com/api/shares/${shareId}`, { headers: { Authorization: `Bearer ${token2}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(g2.status, 200);
+  const d2 = (await g2.json()) as any;
+  assert.equal(d2.view_count, 2);
+  assert.equal(d2.modules[0].items[0].id, 101);
+  assert.equal(counters.batchCalls, 0);
+  await flush();
+  assert.equal(counters.singleExecs, 1); // only waitUntil view_count UPDATE
+  const rowAfterView = rawDb.prepare("SELECT view_count FROM shared_items WHERE id=?").get(shareId) as { view_count: number };
+  assert.equal(rowAfterView.view_count, 2);
+
+  // saveShareAsPlan reuses cached modules with 0 loadSessionPlanData batches
+  resetCounters();
+  const saveResp = await router.handle(
+    new Request(`https://api.example.com/api/shares/${shareId}/save`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token2}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "抄来的胸" }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(saveResp.status, 200);
+  assert.equal(counters.batchCalls, 0);
+  assert.equal(counters.singleExecs, 2); // INSERT workout_plans + UPDATE save_count
+  const rowAfterSave = rawDb.prepare("SELECT save_count FROM shared_items WHERE id=?").get(shareId) as { save_count: number };
+  assert.equal(rowAfterSave.save_count, 1);
+
+  // DELETE /api/shares/:id invalidates cache immediately
+  const delResp = await router.handle(
+    new Request(`https://api.example.com/api/shares/${shareId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token1}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(delResp.status, 200);
+  const g3 = await router.handle(
+    new Request(`https://api.example.com/api/shares/${shareId}`, { headers: { Authorization: `Bearer ${token2}` } }),
+    env,
+    ctx,
+  );
+  assert.equal(g3.status, 404);
+
+  rawDb.close();
+});
+
+test("rewritten SQL plans avoid temp B-Trees/correlated subqueries and match multi-motion_id deduplication", () => {
+  const { rawDb } = createSqliteD1();
+  seedBaseUsersAndExercises(rawDb);
+  for (let i = 1; i <= 25; i++) {
+    const uid = i <= 15 ? "u1" : "u2";
+    const dt = `2026-10-${String((i % 28) + 1).padStart(2, "0")}`;
+    rawDb.prepare(
+      "INSERT INTO sessions (training_id, user_id, start_time, date, month, training_type, training_type_label, has_detail) VALUES (?, ?, ?, ?, '2026-10', 3, '私教', 1)",
+    ).run(i, uid, `${dt} 10:00:00`, dt);
+    const modId = Number(rawDb.prepare("INSERT INTO modules (user_id, training_id, data_order, module_name) VALUES (?, ?, 0, '主练')").run(uid, i).lastInsertRowid);
+    const lgId = Number(rawDb.prepare("INSERT INTO load_groups (user_id, training_id, module_id, data_order) VALUES (?, ?, ?, 0)").run(uid, i, modId).lastInsertRowid);
+    const mid = 101 + (i % 3);
+    const amId = Number(rawDb.prepare("INSERT INTO action_motions (user_id, training_id, module_id, load_group_id, motion_id, data_order, date) VALUES (?, ?, ?, ?, ?, 0, ?)").run(uid, i, modId, lgId, mid, dt).lastInsertRowid);
+    rawDb.prepare("INSERT INTO action_sets (user_id, action_motion_id, motion_id, data_order, required, rm_kg, times, date) VALUES (?, ?, ?, 0, 1, 60, 10, ?)").run(uid, amId, mid, dt);
+  }
+  rawDb.exec("ANALYZE;");
+
+  const explain = (sql: string, ...params: unknown[]) =>
+    rawDb.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((r) => String(r.detail)).join(" | ");
+
+  const histAmPlan = explain(
+    `WITH am_last AS (SELECT motion_id, MAX(date) AS last_date FROM action_motions WHERE user_id=? GROUP BY motion_id)
+     SELECT e.primary_muscles, MAX(a.last_date) AS last_date
+     FROM am_last a JOIN exercises e ON e.motion_id=a.motion_id
+     WHERE e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
+     GROUP BY e.primary_muscles`,
+    "u1",
+  );
+  assert.match(histAmPlan, /idx_am_user_motion_date/);
+  assert.ok(!histAmPlan.includes("SCAN s"), `unexpected sessions scan: ${histAmPlan}`);
+
+  const aiPlanCte = explain(
+    `WITH pr AS (SELECT motion_id, MAX(rm_kg) AS max_rm_kg FROM action_sets WHERE user_id=? AND rm_kg IS NOT NULL GROUP BY motion_id)
+     SELECT e.motion_id AS id, pr.max_rm_kg FROM exercises e LEFT JOIN pr ON pr.motion_id=e.motion_id WHERE e.primary_muscles IS NOT NULL`,
+    "u1",
+  );
+  assert.match(aiPlanCte, /idx_as_user_motion/);
+  assert.ok(!aiPlanCte.includes("count(DISTINCT)"), `unexpected temp count(DISTINCT): ${aiPlanCte}`);
+
+  const adminUsersPlan = explain(
+    `SELECT u.id, COALESCE(sc.session_count, 0) AS session_count, sj.last_sync_at, CASE WHEN smc.user_id IS NOT NULL THEN 1 ELSE 0 END AS smc_bound
+     FROM users u
+     LEFT JOIN (SELECT user_id, COUNT(*) AS session_count FROM sessions GROUP BY user_id) sc ON sc.user_id = u.id
+     LEFT JOIN (SELECT user_id, MAX(finished_at) AS last_sync_at FROM sync_jobs WHERE status='success' GROUP BY user_id) sj ON sj.user_id = u.id
+     LEFT JOIN smc_credentials smc ON smc.user_id = u.id
+     ORDER BY u.created_at DESC`,
+  );
+  assert.ok(!adminUsersPlan.includes("CORRELATED SCALAR SUBQUERY"), `unexpected correlated subquery: ${adminUsersPlan}`);
+
+  const prPlan = explain(
+    `WITH by_md AS (SELECT motion_id, date, MAX(rm_kg) AS day_max FROM action_sets WHERE user_id=? AND rm_kg > 0 GROUP BY motion_id, date)
+     SELECT e.name AS motion_name, d.motion_id, d.date, d.day_max FROM by_md d JOIN exercises e ON e.motion_id = d.motion_id WHERE e.name IS NOT NULL AND e.name != ''`,
+    "u1",
+  );
+  assert.match(prPlan, /idx_as_user_motion/);
+
+  // Verify classifyPrimaryMusclesZone parity with zoneSqlExpr across diverse cases
+  const samples = [
+    null,
+    "",
+    "[]",
+    '["胸大肌"]',
+    '["背阔肌","竖脊肌"]',
+    '["股四头肌","竖脊肌"]',
+    '["臀大肌","三角肌后束"]',
+    '["腹直肌"]',
+  ];
+  const zoneExpr = zoneSqlExpr("e");
+  const sqlStmt = rawDb.prepare(`SELECT ${zoneExpr} AS zone FROM (SELECT ? AS primary_muscles) e`);
+  for (const s of samples) {
+    const row = sqlStmt.get(s) as { zone: string };
+    assert.equal(classifyPrimaryMusclesZone(s), row.zone, `mismatch for ${String(s)}`);
+  }
+
+  // Verify same motion_name across multiple motion_ids on the same date deduplicates days properly
+  const growth = computeStrengthGrowth([
+    { motion_name: "杠铃卧推", motion_id: 101, motion_image: null, primary_muscles: '["胸大肌"]', date: "2026-10-01", day_max: 50 },
+    { motion_name: "杠铃卧推", motion_id: 999, motion_image: null, primary_muscles: '["胸大肌"]', date: "2026-10-01", day_max: 55 },
+    { motion_name: "杠铃卧推", motion_id: 101, motion_image: null, primary_muscles: '["胸大肌"]', date: "2026-10-10", day_max: 65 },
+  ]);
+  // Only 2 distinct dates (10-01 and 10-10), so must NOT pass the days >= 3 filter
+  assert.equal(growth.upper.length, 0);
+
+  const prs = computePRsAndChase(
+    [
+      { motion_name: "杠铃卧推", motion_id: 101, date: "2026-10-01", day_max: 60 },
+      { motion_name: "杠铃卧推", motion_id: 999, date: "2026-10-01", day_max: 62.5 },
+      { motion_name: "杠铃卧推", motion_id: 101, date: "2026-10-10", day_max: 62.5 },
+    ],
+    "2026-12-01",
+  );
+  // Only 2 distinct dates -> must NOT appear in chase_list (requires days >= 3)
+  assert.equal(prs.chase_list.length, 0);
+
+  rawDb.close();
+});
+

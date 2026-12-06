@@ -3,6 +3,7 @@
  */
 import { encryptSmcToken } from "../lib/auth";
 import { errorJson, json, readJsonBody } from "../lib/http";
+import { invalidateAuthUser } from "../lib/middleware";
 import type { RouteContext, Router } from "../lib/router";
 import { labelUnlabeled, publicProgress, readProgress, smcWhoAmI, startSync, stepSync } from "../services/sync";
 
@@ -54,6 +55,7 @@ async function smcBind({ request, env, user }: RouteContext): Promise<Response> 
     await env.DB.prepare(
       "UPDATE users SET smc_user_id=?, smc_avatar_url=? WHERE id=?",
     ).bind(whoami.userInfo.userId, whoami.userInfo.userAvatarUrl, user!.id).run();
+    invalidateAuthUser(env.DB, user!.id);
   }
 
   return json({

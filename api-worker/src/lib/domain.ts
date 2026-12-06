@@ -136,6 +136,25 @@ export function zoneSqlExpr(eAlias = "e"): string {
     ELSE 'other' END`;
 }
 
+/** JS 侧上下肢归属判定（与 zoneSqlExpr 完全同口径，避免 SQL 逐行 54x LIKE 扫描） */
+export function classifyPrimaryMusclesZone(
+  primaryMuscles: string | null | undefined,
+): "upper" | "lower" | "other" {
+  if (!primaryMuscles) return "other";
+  const hasUpper = UPPER_KEYWORDS.some((k) => primaryMuscles.includes(k));
+  const hasLower = LOWER_KEYWORDS.some((k) => primaryMuscles.includes(k));
+  if (hasUpper && !hasLower) return "upper";
+  if (hasLower && !hasUpper) return "lower";
+  if (hasUpper && hasLower) {
+    return primaryMuscles.includes("股四头肌") ||
+      primaryMuscles.includes("臀大肌") ||
+      primaryMuscles.includes("腘绳肌")
+      ? "lower"
+      : "upper";
+  }
+  return "other";
+}
+
 // ==================== NASM OPT 阶段 ====================
 
 export type Stage = "P1" | "P2" | "P3" | "P4" | "P5";

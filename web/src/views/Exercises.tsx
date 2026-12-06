@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
+import { useEffect, useMemo, useState } from "react";
 import { cachedApi, getCached } from "../cache";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
@@ -16,82 +15,72 @@ const CATEGORY_LABEL: Record<string, string> = {
   assessment: "评估",
 };
 
-const DEFAULT_FIRST_PAGE_PATH = "/api/exercises?limit=36&offset=0";
+interface ExerciseCatalog {
+  total: number;
+  items: Exercise[];
+  muscles: { name: string; n: number }[];
+  equipment: { name: string; n: number }[];
+}
+
+const CATALOG_PATH = "/api/exercises/catalog";
+const PAGE_SIZE = 36;
 
 export default function ExercisesView() {
-  const cachedFirstPage = getCached<{ items: Exercise[]; total: number }>(DEFAULT_FIRST_PAGE_PATH);
-  const [muscles, setMuscles] = useState<{ name: string; n: number }[]>(
-    () => getCached<{ muscles: { name: string; n: number }[] }>("/api/muscles")?.muscles || [],
-  );
-  const [equipment, setEquipment] = useState<{ name: string; n: number }[]>(
-    () => getCached<{ equipment: { name: string; n: number }[] }>("/api/equipment")?.equipment || [],
-  );
-  const [items, setItems] = useState<Exercise[]>(() => cachedFirstPage?.items || []);
-  const [total, setTotal] = useState(() => cachedFirstPage?.total || 0);
-  const [loading, setLoading] = useState(false);
+  const initialCatalog = getCached<ExerciseCatalog>(CATALOG_PATH);
+  const [catalog, setCatalog] = useState<ExerciseCatalog | null>(() => initialCatalog);
+  const [loading, setLoading] = useState(() => !initialCatalog);
   const [q, setQ] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
   const [muscle, setMuscle] = useState("");
   const [equip, setEquip] = useState("");
   const [cat, setCat] = useState("");
-  const [offset, setOffset] = useState(0);
-  const LIMIT = 36;
+  const [displayCount, setDisplayCount] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Exercise | null>(null);
 
   useEffect(() => {
-    cachedApi<{ muscles: { name: string; n: number }[] }>("/api/muscles", { ttlMs: 300_000 })
-      .then((d) => setMuscles(d.muscles || []));
-    cachedApi<{ equipment: { name: string; n: number }[] }>("/api/equipment", { ttlMs: 300_000 })
-      .then((d) => setEquipment(d.equipment || []));
-  }, []);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      setDebouncedQ(q);
-      setOffset(0);
-    }, 250);
-    return () => clearTimeout(t);
-  }, [q]);
-
-  useEffect(() => {
     let cancelled = false;
-    const isDefaultFirstPage = !debouncedQ && !muscle && !equip && !cat && offset === 0;
-    const path = isDefaultFirstPage
-      ? DEFAULT_FIRST_PAGE_PATH
-      : (() => {
-          const params = new URLSearchParams({ limit: String(LIMIT), offset: String(offset) });
-          if (debouncedQ) params.set("q", debouncedQ);
-          if (muscle) params.set("muscle", muscle);
-          if (equip) params.set("equipment", equip);
-          if (cat) params.set("category", cat);
-          return `/api/exercises?${params}`;
-        })();
-
-    const hasCachedDefault = isDefaultFirstPage && Boolean(getCached(DEFAULT_FIRST_PAGE_PATH));
-    if (!hasCachedDefault) setLoading(true);
-
-    const req = isDefaultFirstPage
-      ? cachedApi<{ items: Exercise[]; total: number }>(path, { ttlMs: 120_000 })
-      : api<{ items: Exercise[]; total: number }>(path);
-
-    req
+    if (!getCached<ExerciseCatalog>(CATALOG_PATH)) setLoading(true);
+    cachedApi<ExerciseCatalog>(CATALOG_PATH, { ttlMs: 300_000 })
       .then((d) => {
-        if (cancelled) return;
-        setItems((prev) => (offset === 0 ? d.items : [...prev, ...d.items]));
-        setTotal(d.total);
+        if (!cancelled) setCatalog(d);
       })
+      .catch(() => {})
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-
     return () => {
       cancelled = true;
     };
-  }, [debouncedQ, muscle, equip, cat, offset]);
+  }, []);
+
+  const muscles = catalog?.muscles || [];
+  const equipment = catalog?.equipment || [];
+
+  const filtered = useMemo(() => {
+    const all = catalog?.items || [];
+    const qNorm = q.trim().toLowerCase();
+    if (!qNorm && !muscle && !equip && !cat) return all;
+    return all.filter((ex) => {
+      if (qNorm && !ex.name.toLowerCase().includes(qNorm)) return false;
+      if (cat && ex.category !== cat) return false;
+      if (
+        muscle &&
+        !(ex.primary_muscles || []).includes(muscle) &&
+        !(ex.secondary_muscles || []).includes(muscle)
+      ) {
+        return false;
+      }
+      if (equip && !(ex.equipment || []).includes(equip)) return false;
+      return true;
+    });
+  }, [catalog, q, muscle, equip, cat]);
+
+  const items = useMemo(() => filtered.slice(0, displayCount), [filtered, displayCount]);
+  const total = filtered.length;
+  const catalogTotal = catalog?.total ?? total;
 
   const onFilterChange = (setter: (v: string) => void, value: string) => {
     setter(value);
-    setOffset(0);
+    setDisplayCount(PAGE_SIZE);
   };
 
   return (
@@ -99,7 +88,14 @@ export default function ExercisesView() {
       <div className="searchbar">
         <label className="search">
           <Icon name="search" style={{ color: "var(--text-3)" }} />
-          <input placeholder={`搜索 ${total} 个动作`} value={q} onChange={(e) => setQ(e.target.value)} />
+          <input
+            placeholder={`搜索 ${catalogTotal} 个动作`}
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setDisplayCount(PAGE_SIZE);
+            }}
+          />
         </label>
       </div>
 
@@ -128,7 +124,7 @@ export default function ExercisesView() {
         <span className="cnt">共 <b className="num">{total}</b> 个动作</span>
       </div>
 
-      {loading && items.length === 0 && <div className="loading">加载中…</div>}
+      {loading && !catalog && <div className="loading">加载中…</div>}
       {!loading && items.length === 0 && <div className="empty">未找到匹配的动作</div>}
 
       <div className="grid">
@@ -154,10 +150,9 @@ export default function ExercisesView() {
           <button
             className="btn-g"
             style={{ width: "auto", padding: "0 24px", height: 44 }}
-            onClick={() => setOffset((prev) => prev + LIMIT)}
-            disabled={loading}
+            onClick={() => setDisplayCount((prev) => prev + PAGE_SIZE)}
           >
-            {loading ? "加载中…" : `加载更多 · 还有 ${Math.max(0, total - items.length)} 个`}
+            {`加载更多 · 还有 ${Math.max(0, total - items.length)} 个`}
           </button>
         </div>
       )}
@@ -169,14 +164,26 @@ export default function ExercisesView() {
 }
 
 function ExerciseModal({ ex, onClose }: { ex: Exercise; onClose: () => void }) {
-  const [detail, setDetail] = useState<{ history?: any[] } | null>(null);
-  const [pr, setPr] = useState<{ date: string; max_load_kg: number; reps: number | null }[]>([]);
+  const detailPath = `/api/exercises/${ex.id}`;
+  const prPath = `/api/stats/pr/${ex.id}`;
+  const [detail, setDetail] = useState<{ history?: any[] } | null>(
+    () => getCached<{ history?: any[] }>(detailPath),
+  );
+  const [pr, setPr] = useState<{ date: string; max_load_kg: number; reps: number | null }[]>(
+    () => getCached<{ series?: { date: string; max_load_kg: number; reps: number | null }[] }>(prPath)?.series || [],
+  );
   useEffect(() => {
-    api<{ history?: any[] }>(`/api/exercises/${ex.id}`).then(setDetail);
-    api<{ series?: { date: string; max_load_kg: number; reps: number | null }[] }>(`/api/stats/pr/${ex.id}`).then((d) =>
-      setPr(d.series || []),
-    );
-  }, [ex.id]);
+    let cancelled = false;
+    cachedApi<{ history?: any[] }>(detailPath, { ttlMs: 60_000 })
+      .then((d) => { if (!cancelled) setDetail(d); })
+      .catch(() => {});
+    cachedApi<{ series?: { date: string; max_load_kg: number; reps: number | null }[] }>(prPath, { ttlMs: 60_000 })
+      .then((d) => { if (!cancelled) setPr(d.series || []); })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [detailPath, prPath]);
 
   const overallMax = pr.length ? Math.max(...pr.map((p) => p.max_load_kg)) : 0;
 

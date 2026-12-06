@@ -77,12 +77,18 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
   const recentIds = new Set<number>();
 
   const allRowsStmt = env.DB.prepare(
-    `SELECT e.motion_id AS id, e.name, e.image, e.unit,
+    `WITH pr AS (
+       SELECT motion_id, MAX(rm_kg) AS max_rm_kg
+       FROM action_sets
+       WHERE user_id=? AND rm_kg IS NOT NULL
+       GROUP BY motion_id
+     )
+     SELECT e.motion_id AS id, e.name, e.image, e.unit,
             e.primary_muscles, e.secondary_muscles, e.equipment,
             e.movement_pattern, e.category, e.difficulty, e.unilateral, e.total_occurrences,
             pr.max_rm_kg AS max_load_kg
      FROM exercises e
-     LEFT JOIN v_user_exercise_pr pr ON pr.user_id=? AND pr.motion_id=e.motion_id
+     LEFT JOIN pr ON pr.motion_id=e.motion_id
      WHERE e.primary_muscles IS NOT NULL`,
   ).bind(userId);
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { cachedApi, getCached } from "../cache";
 import { Icon } from "../components/Icon";
@@ -250,36 +250,51 @@ function ExercisePicker({ moduleLabel, alreadyUsed, onSelect, onClose }: {
   onSelect: (exs: any[]) => void;
   onClose: () => void;
 }) {
+  const CATALOG_PATH = "/api/exercises/catalog";
   const [q, setQ] = useState("");
   const [muscle, setMuscle] = useState("");
-  const [muscles, setMuscles] = useState<any[]>(() => getCached<any>("/api/muscles")?.muscles || []);
-  const [items, setItems] = useState<any[]>(() => getCached<any>("/api/exercises?limit=40")?.items || []);
-  const [loading, setLoading] = useState(false);
+  const initialCatalog = getCached<{ items: any[]; muscles: any[] }>(CATALOG_PATH);
+  const [catalog, setCatalog] = useState<{ items: any[]; muscles: any[] } | null>(() => initialCatalog);
+  const [loading, setLoading] = useState(() => !initialCatalog);
   // 选中的 exercise 完整对象（保序）
   const [selected, setSelected] = useState<any[]>([]);
   const selectedIds = new Set(selected.map((x) => x.id));
 
   useEffect(() => {
-    cachedApi<any>("/api/muscles", { ttlMs: 300_000 }).then((d) => setMuscles(d.muscles || []));
+    let cancelled = false;
+    if (!getCached(CATALOG_PATH)) setLoading(true);
+    cachedApi<{ items: any[]; muscles: any[] }>(CATALOG_PATH, { ttlMs: 300_000 })
+      .then((d) => {
+        if (!cancelled) setCatalog(d);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  useEffect(() => {
-    const isDefault = !q && !muscle;
-    if (isDefault && getCached<any>("/api/exercises?limit=40")) {
-      cachedApi<any>("/api/exercises?limit=40", { ttlMs: 120_000 }).then((d) => setItems(d.items || []));
-      return;
-    }
-    const t = setTimeout(() => {
-      setLoading(true);
-      const p = new URLSearchParams({ limit: "40" });
-      if (q) p.set("q", q);
-      if (muscle) p.set("muscle", muscle);
-      const path = `/api/exercises?${p}`;
-      const req = isDefault ? cachedApi<any>(path, { ttlMs: 120_000 }) : api<any>(path);
-      req.then((d) => setItems(d.items || [])).finally(() => setLoading(false));
-    }, 250);
-    return () => clearTimeout(t);
-  }, [q, muscle]);
+  const muscles = catalog?.muscles || [];
+  const items = useMemo(() => {
+    const all = catalog?.items || [];
+    const qNorm = q.trim().toLowerCase();
+    const filtered = !qNorm && !muscle
+      ? all
+      : all.filter((ex: any) => {
+          if (qNorm && !String(ex.name || "").toLowerCase().includes(qNorm)) return false;
+          if (
+            muscle &&
+            !(ex.primary_muscles || []).includes(muscle) &&
+            !(ex.secondary_muscles || []).includes(muscle)
+          ) {
+            return false;
+          }
+          return true;
+        });
+    return filtered.slice(0, 60);
+  }, [catalog, q, muscle]);
 
   const toggle = (ex: any) => {
     if (alreadyUsed.has(ex.id)) return;

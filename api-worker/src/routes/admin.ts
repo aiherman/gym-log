@@ -4,6 +4,7 @@
 import { generateInviteCode, hashPassword } from "../lib/auth";
 import { formatUtcSqlDatetime } from "../lib/date";
 import { errorJson, json, readJsonBody } from "../lib/http";
+import { invalidateAuthUser } from "../lib/middleware";
 import type { RouteContext, Router } from "../lib/router";
 import { startSync, stepSync } from "../services/sync";
 
@@ -22,10 +23,14 @@ async function adminListUsers({ env }: RouteContext): Promise<Response> {
   const rows = await env.DB.prepare(
     `SELECT u.id, u.email, u.display_name, u.role, u.is_active, u.created_at, u.last_login_at,
             u.smc_user_id, u.smc_avatar_url, u.invited_by,
-            (SELECT COUNT(*) FROM sessions WHERE user_id=u.id) AS session_count,
-            (SELECT MAX(finished_at) FROM sync_jobs WHERE user_id=u.id AND status='success') AS last_sync_at,
-            (SELECT COUNT(*) FROM smc_credentials WHERE user_id=u.id) AS smc_bound
-     FROM users u ORDER BY u.created_at DESC`,
+            COALESCE(sc.session_count, 0) AS session_count,
+            sj.last_sync_at,
+            CASE WHEN smc.user_id IS NOT NULL THEN 1 ELSE 0 END AS smc_bound
+     FROM users u
+     LEFT JOIN (SELECT user_id, COUNT(*) AS session_count FROM sessions GROUP BY user_id) sc ON sc.user_id = u.id
+     LEFT JOIN (SELECT user_id, MAX(finished_at) AS last_sync_at FROM sync_jobs WHERE status='success' GROUP BY user_id) sj ON sj.user_id = u.id
+     LEFT JOIN smc_credentials smc ON smc.user_id = u.id
+     ORDER BY u.created_at DESC`,
   ).all();
   return json({ users: rows.results || [] });
 }
@@ -33,6 +38,7 @@ async function adminListUsers({ env }: RouteContext): Promise<Response> {
 async function adminDeleteUser({ env, params }: RouteContext): Promise<Response> {
   const userId = params[0];
   await env.DB.prepare("DELETE FROM users WHERE id=?").bind(userId).run();
+  invalidateAuthUser(env.DB, userId);
   return json({ ok: true });
 }
 
@@ -46,6 +52,7 @@ async function adminResetPassword({ request, env, params }: RouteContext): Promi
   await env.DB.prepare("UPDATE users SET password_hash=?, password_salt=? WHERE id=?")
     .bind(hash, salt, userId).run();
   await env.DB.prepare("DELETE FROM auth_sessions WHERE user_id=?").bind(userId).run();
+  invalidateAuthUser(env.DB, userId);
   return json({ ok: true });
 }
 

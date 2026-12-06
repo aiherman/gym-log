@@ -1,17 +1,18 @@
-import { useEffect, useState } from "react";
-import ExercisesView from "./views/Exercises";
-import DataView from "./views/Data";
-import AIPlanView from "./views/AIPlan";
-import PlansView from "./views/Plans";
+import { Suspense, lazy, useEffect, useState } from "react";
 import CommandCenter from "./views/CommandCenter";
 import AuthView from "./views/Auth";
-import SmcBindView from "./views/SmcBind";
-import MeView from "./views/Me";
-import AdminView from "./views/Admin";
-import InviteView from "./views/Invite";
 import { Icon, IconName } from "./components/Icon";
 import { CurrentUser, fetchMe, setToken, setAsUser, api } from "./api";
 import { invalidateCache } from "./cache";
+
+const ExercisesView = lazy(() => import("./views/Exercises"));
+const DataView = lazy(() => import("./views/Data"));
+const AIPlanView = lazy(() => import("./views/AIPlan"));
+const PlansView = lazy(() => import("./views/Plans"));
+const SmcBindView = lazy(() => import("./views/SmcBind"));
+const MeView = lazy(() => import("./views/Me"));
+const AdminView = lazy(() => import("./views/Admin"));
+const InviteView = lazy(() => import("./views/Invite"));
 
 type Tab = "home" | "ai" | "plans" | "lib" | "data" | "me";
 
@@ -69,23 +70,27 @@ export default function App() {
   // 未绑定超猩 → 引导页
   if (!me.smc_bound && me.last_sync == null) {
     return (
-      <SmcBindView
-        user={me.user}
-        onBound={reloadMe}
-        onLogout={logout}
-      />
+      <Suspense fallback={<div className="main"><div className="loading">加载中…</div></div>}>
+        <SmcBindView
+          user={me.user}
+          onBound={reloadMe}
+          onLogout={logout}
+        />
+      </Suspense>
     );
   }
 
   // /admin
   if (route.startsWith("admin") && me.user.role === "admin") {
     return (
-      <AdminView
-        me={me.user}
-        users={users}
-        onLogout={logout}
-        onReload={() => api<{ users: any[] }>("/api/admin/users").then((d) => setUsers(d.users)).catch(() => {})}
-      />
+      <Suspense fallback={<div className="main"><div className="loading">加载中…</div></div>}>
+        <AdminView
+          me={me.user}
+          users={users}
+          onLogout={logout}
+          onReload={() => api<{ users: any[] }>("/api/admin/users").then((d) => setUsers(d.users)).catch(() => {})}
+        />
+      </Suspense>
     );
   }
 
@@ -100,7 +105,9 @@ export default function App() {
           </header>
           <main className="main">
             <div className="page">
-              <InviteView onBack={() => (location.hash = "me")} />
+              <Suspense fallback={<div className="loading">加载中…</div>}>
+                <InviteView onBack={() => (location.hash = "me")} />
+              </Suspense>
             </div>
           </main>
         </div>
@@ -154,19 +161,21 @@ export default function App() {
 
         <main className="main">
           <div className="page" key={tabKey + dataPane}>
-            {tabKey === "home" && <CommandCenter />}
-            {tabKey === "ai" && <AIPlanView initialPart={aiPart} />}
-            {tabKey === "plans" && <PlansView />}
-            {tabKey === "lib" && <ExercisesView />}
-            {tabKey === "data" && <DataView pane={dataPane} onSwitchPane={(p) => (location.hash = `data/${p}`)} />}
-            {tabKey === "me" && (
-              <MeView
-                me={me.user}
-                users={users}
-                onLogout={logout}
-                onOpenAdmin={() => (location.hash = "admin")}
-              />
-            )}
+            <Suspense fallback={<div className="loading">加载中…</div>}>
+              {tabKey === "home" && <CommandCenter />}
+              {tabKey === "ai" && <AIPlanView initialPart={aiPart} />}
+              {tabKey === "plans" && <PlansView />}
+              {tabKey === "lib" && <ExercisesView />}
+              {tabKey === "data" && <DataView pane={dataPane} onSwitchPane={(p) => (location.hash = `data/${p}`)} />}
+              {tabKey === "me" && (
+                <MeView
+                  me={me.user}
+                  users={users}
+                  onLogout={logout}
+                  onOpenAdmin={() => (location.hash = "admin")}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
       </div>

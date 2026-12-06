@@ -45,6 +45,33 @@ type MeshBinding = {
 
 type CameraPreset = "front" | "back" | "left" | "right";
 
+interface MuscleGroupEntry {
+  material: THREE.MeshStandardMaterial;
+  meshes: THREE.Mesh[];
+  coverage: "exact" | "partial" | "missing";
+  displayMode: "normal" | "professional";
+}
+
+interface PersistentBodyStage {
+  renderer: THREE.WebGLRenderer;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  controls: OrbitControls;
+  depthMaterial: THREE.MeshBasicMaterial;
+  skinMaterial: THREE.MeshBasicMaterial;
+  unboundMaterial: THREE.MeshStandardMaterial;
+  unboundMeshes: THREE.Mesh[];
+  muscleGroups: Map<string, MuscleGroupEntry>;
+  pickableMeshes: THREE.Mesh[];
+  model: THREE.Group | null;
+  contract: BodyModelContract | null;
+  loadState: "loading" | "ready" | "error";
+  loadError: string | null;
+  loadPromise: Promise<void>;
+  onContextLost: (() => void) | null;
+  dispose: () => void;
+}
+
 const MODEL_URL = "/models/bodyparts3d/bodyparts3d-fitness-taxonomy-draco.glb";
 const CONTRACT_URL = "/models/bodyparts3d/body-model-contract.json";
 
@@ -90,6 +117,17 @@ const PRESET_OFFSETS: Record<CameraPreset, THREE.Vector3> = {
   left: new THREE.Vector3(-6.4, 0.13, 0),
   right: new THREE.Vector3(6.4, 0.13, 0),
 };
+
+// 模块级预分配复用颜色与向量常量，避免渲染/刷新循环内产生 GC 抖动
+const COLOR_VOL_LOW = new THREE.Color(0x6ba82c);
+const COLOR_VOL_MID = new THREE.Color(0xcdff57);
+const COLOR_VOL_HIGH = new THREE.Color(0xff8c00);
+const COLOR_HIGHLIGHT = new THREE.Color(0x5ef2ff);
+const TMP_COLOR = new THREE.Color();
+const TMP_VEC = new THREE.Vector3();
+const PREV_CAM_POS = new THREE.Vector3();
+
+let sharedStage: PersistentBodyStage | null = null;
 
 function canUseWebGL(): boolean {
   if (typeof window === "undefined" || typeof window.WebGLRenderingContext === "undefined") {
@@ -149,9 +187,9 @@ function computeMuscleColor(
     }
     const ratio = Math.min(1, vol / Math.max(maxVolume, 1));
     if (ratio < 0.5) {
-      out.setHex(0x6ba82c).lerp(new THREE.Color(0xcdff57), ratio * 2);
+      out.copy(COLOR_VOL_LOW).lerp(COLOR_VOL_MID, ratio * 2);
     } else {
-      out.setHex(0xcdff57).lerp(new THREE.Color(0xff8c00), (ratio - 0.5) * 2);
+      out.copy(COLOR_VOL_MID).lerp(COLOR_VOL_HIGH, (ratio - 0.5) * 2);
     }
     return { opacity: 0.74 + ratio * 0.24 };
   }
@@ -165,14 +203,272 @@ function computeMuscleColor(
   return { opacity: 0.52 };
 }
 
+function createPersistentStage(): PersistentBodyStage {
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: true,
+    powerPreference: "high-performance",
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+  camera.position.set(0, 0.18, 6.4);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.minDistance = 3.0;
+  controls.maxDistance = 8.8;
+  controls.target.set(0, 0.05, 0);
+  controls.autoRotate = true;
+  controls.autoRotateSpeed = 1.1;
+
+  // 灯光布置
+  scene.add(new THREE.HemisphereLight(0xf4f4f5, 0x161820, 1.05));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.25);
+  keyLight.position.set(3, 5, 4);
+  scene.add(keyLight);
+  const rimLight = new THREE.DirectionalLight(0xcdff57, 0.45);
+  rimLight.position.set(-3, 2, -4);
+  scene.add(rimLight);
+  const fillLight = new THREE.DirectionalLight(0xa5b4fc, 0.35);
+  fillLight.position.set(-3, -1, 3);
+  scene.add(fillLight);
+
+  // 所有深度剔除 mesh 共享单一材质，所有皮肤/未绑定 mesh 也分别共享单材质
+  const depthMaterial = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: true,
+    side: THREE.DoubleSide,
+  });
+  const skinMaterial = new THREE.MeshBasicMaterial({
+    color: 0xb8c2d1,
+    opacity: 0.11,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+  });
+  const unboundMaterial = new THREE.MeshStandardMaterial({
+    color: 0x2a2f3a,
+    emissive: 0x1a1e26,
+    emissiveIntensity: 0.02,
+    metalness: 0.05,
+    roughness: 0.65,
+    transparent: true,
+    opacity: 0.2,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
+
+  let disposed = false;
+  const dracoLoader = new DRACOLoader();
+  dracoLoader.setDecoderPath("/draco/");
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.setDRACOLoader(dracoLoader);
+
+  const stage: PersistentBodyStage = {
+    renderer,
+    scene,
+    camera,
+    controls,
+    depthMaterial,
+    skinMaterial,
+    unboundMaterial,
+    unboundMeshes: [],
+    muscleGroups: new Map(),
+    pickableMeshes: [],
+    model: null,
+    contract: null,
+    loadState: "loading",
+    loadError: null,
+    loadPromise: Promise.resolve(),
+    onContextLost: null,
+    dispose: () => {},
+  };
+
+  const handleContextLost = (e: Event) => {
+    e.preventDefault();
+    if (sharedStage === stage) {
+      sharedStage = null;
+    }
+    const notify = stage.onContextLost;
+    stage.dispose();
+    notify?.();
+  };
+  renderer.domElement.addEventListener("webglcontextlost", handleContextLost);
+
+  stage.dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    renderer.domElement.removeEventListener("webglcontextlost", handleContextLost);
+    controls.dispose();
+    dracoLoader.dispose();
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.geometry && !disposedGeos.has(obj.geometry)) {
+        disposedGeos.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+    });
+    depthMaterial.dispose();
+    skinMaterial.dispose();
+    unboundMaterial.dispose();
+    for (const entry of stage.muscleGroups.values()) {
+      entry.material.dispose();
+    }
+    stage.muscleGroups.clear();
+    stage.unboundMeshes.length = 0;
+    stage.pickableMeshes.length = 0;
+    renderer.dispose();
+  };
+
+  stage.loadPromise = Promise.all([
+    fetch(CONTRACT_URL).then((res) => {
+      if (!res.ok) throw new Error(`Contract HTTP ${res.status}`);
+      return res.json() as Promise<BodyModelContract>;
+    }),
+    new Promise<THREE.Group>((resolve, reject) => {
+      gltfLoader.load(
+        MODEL_URL,
+        (gltf) => resolve(gltf.scene),
+        undefined,
+        (err) => reject(err instanceof Error ? err : new Error("GLB 加载失败")),
+      );
+    }),
+  ])
+    .then(([contractJson, gltfScene]) => {
+      if (disposed) return;
+      const bindings = new Map<string, MeshBinding>();
+      for (const [muscleId, cfg] of Object.entries(contractJson.muscles)) {
+        if (cfg.highlightable === false) continue;
+        for (const target of cfg.model_targets) {
+          bindings.set(normalizeModelId(target), {
+            muscleId,
+            coverage: cfg.coverage,
+            displayMode: cfg.display_mode,
+            pickable: cfg.coverage === "exact" && cfg.pickable !== false,
+          });
+        }
+      }
+
+      // 归一化模型包围盒
+      const box = new THREE.Box3().setFromObject(gltfScene);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const scale = 4.0 / Math.max(size.x, size.y, size.z, 0.001);
+      gltfScene.scale.setScalar(scale);
+      gltfScene.position.set(
+        -center.x * scale,
+        -center.y * scale + 0.05,
+        -center.z * scale,
+      );
+
+      const depthSourceMeshes: THREE.Mesh[] = [];
+
+      gltfScene.traverse((node) => {
+        if (!(node instanceof THREE.Mesh)) return;
+        const norm = normalizeModelId(node.name);
+        if (norm.startsWith("skin")) {
+          node.material = skinMaterial;
+          node.renderOrder = 1;
+          node.raycast = () => {};
+          return;
+        }
+
+        depthSourceMeshes.push(node);
+        const binding = bindings.get(norm);
+        if (!binding) {
+          node.material = unboundMaterial;
+          node.renderOrder = 2;
+          stage.unboundMeshes.push(node);
+          return;
+        }
+
+        let group = stage.muscleGroups.get(binding.muscleId);
+        if (!group) {
+          const mat = new THREE.MeshStandardMaterial({
+            color: 0x4b5563,
+            emissive: 0x4b5563,
+            emissiveIntensity: 0.08,
+            metalness: 0.05,
+            roughness: 0.65,
+            transparent: true,
+            opacity: 0.78,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            forceSinglePass: true,
+          });
+          group = {
+            material: mat,
+            meshes: [],
+            coverage: binding.coverage,
+            displayMode: binding.displayMode,
+          };
+          stage.muscleGroups.set(binding.muscleId, group);
+        }
+
+        node.material = group.material;
+        node.renderOrder = 2;
+        node.userData.taxonomyMuscleId = binding.muscleId;
+        node.userData.coverage = binding.coverage;
+        node.userData.displayMode = binding.displayMode;
+        node.userData.pickable = binding.pickable;
+        group.meshes.push(node);
+        if (binding.pickable) {
+          stage.pickableMeshes.push(node);
+        }
+      });
+
+      // 深度预处理避免背面肌肉穿透前面半透明肌肉（全部共享单一 depthMaterial）
+      for (const muscle of depthSourceMeshes) {
+        const depthMesh = new THREE.Mesh(muscle.geometry, depthMaterial);
+        depthMesh.name = `${muscle.name}.depth`;
+        depthMesh.raycast = () => {};
+        muscle.add(depthMesh);
+      }
+
+      dracoLoader.dispose();
+      scene.add(gltfScene);
+      stage.model = gltfScene;
+      stage.contract = contractJson;
+      stage.loadState = "ready";
+    })
+    .catch((err) => {
+      if (disposed) return;
+      stage.loadError = err instanceof Error ? err.message : "3D 模型加载失败";
+      stage.loadState = "error";
+    });
+
+  return stage;
+}
+
+function acquirePersistentStage(): PersistentBodyStage {
+  if (sharedStage && sharedStage.loadState === "error") {
+    sharedStage.dispose();
+    sharedStage = null;
+  }
+  if (!sharedStage) {
+    sharedStage = createPersistentStage();
+  }
+  return sharedStage;
+}
+
 export function BodyMap3D({ muscles, onTrainPart, onFallback2D }: BodyMap3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglOk] = useState(canUseWebGL);
   const [mode, setMode] = useState<BodyMap3DMode>("recovery");
-  const [contract, setContract] = useState<BodyModelContract | null>(null);
-  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">(
-    webglOk ? "loading" : "error",
+  const [contract, setContract] = useState<BodyModelContract | null>(
+    () => (sharedStage?.loadState === "ready" ? sharedStage.contract : null),
   );
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">(() => {
+    if (!webglOk) return "error";
+    if (sharedStage?.loadState === "ready") return "ready";
+    return "loading";
+  });
   const [errorMsg, setErrorMsg] = useState<string | null>(
     webglOk ? null : "当前浏览器环境不支持 WebGL 3D 渲染",
   );
@@ -181,9 +477,9 @@ export function BodyMap3D({ muscles, onTrainPart, onFallback2D }: BodyMap3DProps
   const [autoRotate, setAutoRotate] = useState(true);
   const [showDeep, setShowDeep] = useState(false);
 
-  const modelRef = useRef<THREE.Object3D | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const stageRef = useRef<PersistentBodyStage | null>(null);
+  const visiblePickableRef = useRef<THREE.Mesh[]>([]);
+  const requestRenderRef = useRef<(() => void) | null>(null);
   const cameraAnimRef = useRef<{
     fromOffset: THREE.Vector3;
     toOffset: THREE.Vector3;
@@ -201,75 +497,98 @@ export function BodyMap3D({ muscles, onTrainPart, onFallback2D }: BodyMap3DProps
     return max;
   }, [muscles]);
 
-  // 初始化 Three.js 场景并加载 Contract + Draco GLB 模型
+  // 挂载持久化 WebGL 舞台并开启按需渲染（切回 Tab 零解码复用）
   useEffect(() => {
     if (!webglOk) return;
     const container = mountRef.current;
     if (!container) return;
 
+    const stage = acquirePersistentStage();
+    stageRef.current = stage;
+
     let cancelled = false;
     let rafId = 0;
+    let hoverRafId = 0;
+    let isRendering = false;
+    let isPointerDown = false;
+    let inViewport = true;
+    let cachedRect: DOMRect | null = null;
+    let pendingMoveEvent: { clientX: number; clientY: number } | null = null;
 
-    const width = Math.max(container.clientWidth, 280);
-    const height = Math.max(container.clientHeight, 360);
-
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance",
-    });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setSize(width, height);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    const dom = stage.renderer.domElement;
     container.innerHTML = "";
-    container.appendChild(renderer.domElement);
+    container.appendChild(dom);
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 100);
-    camera.position.set(0, 0.18, 6.4);
-    cameraRef.current = camera;
+    stage.onContextLost = () => {
+      if (cancelled) return;
+      setErrorMsg("WebGL 上下文已重置，请切换 2D 或刷新重试");
+      setLoadState("error");
+    };
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.enablePan = false;
-    controls.minDistance = 3.0;
-    controls.maxDistance = 8.8;
-    controls.target.set(0, 0.05, 0);
-    controls.autoRotate = autoRotateRef.current;
-    controls.autoRotateSpeed = 1.1;
-    controlsRef.current = controls;
+    function requestRender() {
+      if (cancelled || !inViewport || document.hidden || rafId !== 0 || isRendering) return;
+      rafId = requestAnimationFrame(tick);
+    }
+    requestRenderRef.current = requestRender;
 
-    // 灯光布置
-    scene.add(new THREE.HemisphereLight(0xf4f4f5, 0x161820, 1.05));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.25);
-    keyLight.position.set(3, 5, 4);
-    scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0xcdff57, 0.45);
-    rimLight.position.set(-3, 2, -4);
-    scene.add(rimLight);
-    const fillLight = new THREE.DirectionalLight(0xa5b4fc, 0.35);
-    fillLight.position.set(-3, -1, 3);
-    scene.add(fillLight);
+    function tick() {
+      rafId = 0;
+      if (cancelled || !inViewport || document.hidden) return;
+      isRendering = true;
+      let moving = false;
+      try {
+        const anim = cameraAnimRef.current;
+        if (anim) {
+          const t = Math.min(1, (performance.now() - anim.startTime) / anim.duration);
+          const eased = t * t * (3 - 2 * t);
+          TMP_VEC.lerpVectors(anim.fromOffset, anim.toOffset, eased);
+          stage.camera.position.copy(stage.controls.target).add(TMP_VEC);
+          if (t >= 1) cameraAnimRef.current = null;
+        }
+        stage.controls.autoRotate = autoRotateRef.current && !anim;
+        PREV_CAM_POS.copy(stage.camera.position);
+        const changed = stage.controls.update();
+        stage.renderer.render(stage.scene, stage.camera);
 
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath("/draco/");
-    const gltfLoader = new GLTFLoader();
-    gltfLoader.setDRACOLoader(dracoLoader);
+        moving =
+          Boolean(cameraAnimRef.current) ||
+          autoRotateRef.current ||
+          isPointerDown ||
+          (changed && stage.camera.position.distanceToSquared(PREV_CAM_POS) > 1e-10);
+      } finally {
+        isRendering = false;
+      }
+      if (moving) {
+        requestRender();
+      }
+    }
+
+    const updateSize = (w: number, h: number) => {
+      const cw = Math.max(w, 200);
+      const ch = Math.max(h, 260);
+      stage.camera.aspect = cw / ch;
+      stage.camera.updateProjectionMatrix();
+      stage.renderer.setSize(cw, ch);
+      cachedRect = null;
+      requestRender();
+    };
 
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
-    const pickableMeshes: THREE.Mesh[] = [];
     let downPos = { x: 0, y: 0 };
 
     const getHitMuscleId = (clientX: number, clientY: number): string | null => {
-      if (pickableMeshes.length === 0) return null;
-      const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointerNdc, camera);
-      const hits = raycaster.intersectObjects(pickableMeshes, false);
+      const targets =
+        visiblePickableRef.current.length > 0 ? visiblePickableRef.current : stage.pickableMeshes;
+      if (targets.length === 0) return null;
+      if (!cachedRect) {
+        cachedRect = dom.getBoundingClientRect();
+      }
+      if (cachedRect.width <= 0 || cachedRect.height <= 0) return null;
+      pointerNdc.x = ((clientX - cachedRect.left) / cachedRect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - cachedRect.top) / cachedRect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, stage.camera);
+      const hits = raycaster.intersectObjects(targets, false);
       for (const hit of hits) {
         const obj = hit.object;
         if (obj.visible && obj.userData.taxonomyMuscleId && obj.userData.pickable) {
@@ -282,263 +601,203 @@ export function BodyMap3D({ muscles, onTrainPart, onFallback2D }: BodyMap3DProps
     const onControlsStart = () => {
       cameraAnimRef.current = null;
       setAutoRotate(false);
+      requestRender();
     };
-    controls.addEventListener("start", onControlsStart);
+    const onControlsChange = () => {
+      requestRender();
+    };
+    stage.controls.addEventListener("start", onControlsStart);
+    stage.controls.addEventListener("change", onControlsChange);
 
     const onPointerDown = (e: PointerEvent) => {
+      isPointerDown = true;
       downPos = { x: e.clientX, y: e.clientY };
       setAutoRotate(false);
       cameraAnimRef.current = null;
+      requestRender();
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType !== "mouse") return;
-      const hitId = getHitMuscleId(e.clientX, e.clientY);
-      setHoveredId((prev) => (prev === hitId ? prev : hitId));
-      renderer.domElement.style.cursor = hitId ? "pointer" : "grab";
+      if (e.pointerType !== "mouse" || isPointerDown) return;
+      pendingMoveEvent = { clientX: e.clientX, clientY: e.clientY };
+      if (hoverRafId !== 0) return;
+      hoverRafId = requestAnimationFrame(() => {
+        hoverRafId = 0;
+        if (cancelled || !pendingMoveEvent || isPointerDown) return;
+        const { clientX, clientY } = pendingMoveEvent;
+        pendingMoveEvent = null;
+        const hitId = getHitMuscleId(clientX, clientY);
+        setHoveredId((prev) => (prev === hitId ? prev : hitId));
+        dom.style.cursor = hitId ? "pointer" : "grab";
+      });
     };
 
     const onPointerLeave = () => {
+      pendingMoveEvent = null;
       setHoveredId(null);
-      renderer.domElement.style.cursor = "";
+      dom.style.cursor = "";
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      isPointerDown = false;
       const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
       if (dist >= 6) return;
       const hitId = getHitMuscleId(e.clientX, e.clientY);
       setSelectedId((prev) => (hitId ? (prev === hitId ? null : hitId) : null));
     };
 
-    renderer.domElement.addEventListener("pointerdown", onPointerDown);
-    renderer.domElement.addEventListener("pointermove", onPointerMove);
-    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
-    renderer.domElement.addEventListener("pointerup", onPointerUp);
+    const onWindowPointerEnd = () => {
+      isPointerDown = false;
+    };
+
+    const onInvalidateRect = () => {
+      cachedRect = null;
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden && inViewport) {
+        requestRender();
+      }
+    };
+
+    dom.addEventListener("pointerdown", onPointerDown);
+    dom.addEventListener("pointermove", onPointerMove);
+    dom.addEventListener("pointerleave", onPointerLeave);
+    dom.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointerup", onWindowPointerEnd);
+    window.addEventListener("pointercancel", onWindowPointerEnd);
+    window.addEventListener("scroll", onInvalidateRect, { passive: true, capture: true });
+    window.addEventListener("resize", onInvalidateRect, { passive: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const w = Math.max(entry.contentRect.width, 200);
-      const h = Math.max(entry.contentRect.height, 260);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      updateSize(entry.contentRect.width, entry.contentRect.height);
     });
     ro.observe(container);
 
-    const tick = () => {
-      if (cancelled) return;
-      const anim = cameraAnimRef.current;
-      if (anim) {
-        const t = Math.min(1, (performance.now() - anim.startTime) / anim.duration);
-        const eased = t * t * (3 - 2 * t);
-        const curOffset = new THREE.Vector3().lerpVectors(anim.fromOffset, anim.toOffset, eased);
-        camera.position.copy(controls.target).add(curOffset);
-        if (t >= 1) cameraAnimRef.current = null;
-      }
-      controls.autoRotate = autoRotateRef.current && !anim;
-      controls.update();
-      renderer.render(scene, camera);
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          inViewport = entry.isIntersecting;
+          if (inViewport) requestRender();
+        },
+        { threshold: 0.01 },
+      );
+      io.observe(container);
+    }
 
-    // 并发加载 Contract 与 GLB
-    Promise.all([
-      fetch(CONTRACT_URL).then((res) => {
-        if (!res.ok) throw new Error(`Contract HTTP ${res.status}`);
-        return res.json() as Promise<BodyModelContract>;
-      }),
-      new Promise<THREE.Group>((resolve, reject) => {
-        gltfLoader.load(
-          MODEL_URL,
-          (gltf) => resolve(gltf.scene),
-          undefined,
-          (err) => reject(err instanceof Error ? err : new Error("GLB 加载失败")),
-        );
-      }),
-    ])
-      .then(([contractJson, gltfScene]) => {
+    updateSize(container.clientWidth || 280, container.clientHeight || 360);
+
+    if (stage.loadState === "ready") {
+      setContract(stage.contract);
+      setLoadState("ready");
+      requestRender();
+    } else {
+      stage.loadPromise.then(() => {
         if (cancelled) return;
-        const bindings = new Map<string, MeshBinding>();
-        for (const [muscleId, cfg] of Object.entries(contractJson.muscles)) {
-          if (cfg.highlightable === false) continue;
-          for (const target of cfg.model_targets) {
-            bindings.set(normalizeModelId(target), {
-              muscleId,
-              coverage: cfg.coverage,
-              displayMode: cfg.display_mode,
-              pickable: cfg.coverage === "exact" && cfg.pickable !== false,
-            });
-          }
+        if (stage.loadState === "ready") {
+          setContract(stage.contract);
+          setLoadState("ready");
+          requestRender();
+        } else if (stage.loadState === "error") {
+          setErrorMsg(stage.loadError || "3D 模型加载失败");
+          setLoadState("error");
         }
-
-        // 归一化模型包围盒
-        const box = new THREE.Box3().setFromObject(gltfScene);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        const scale = 4.0 / Math.max(size.x, size.y, size.z, 0.001);
-        gltfScene.scale.setScalar(scale);
-        gltfScene.position.set(
-          -center.x * scale,
-          -center.y * scale + 0.05,
-          -center.z * scale,
-        );
-
-        const depthSourceMeshes: THREE.Mesh[] = [];
-
-        gltfScene.traverse((node) => {
-          if (!(node instanceof THREE.Mesh)) return;
-          const norm = normalizeModelId(node.name);
-          if (norm.startsWith("skin")) {
-            node.material = new THREE.MeshBasicMaterial({
-              color: 0xb8c2d1,
-              opacity: 0.11,
-              transparent: true,
-              depthWrite: false,
-              side: THREE.FrontSide,
-            });
-            node.renderOrder = 1;
-            node.raycast = () => {};
-            return;
-          }
-
-          depthSourceMeshes.push(node);
-          const binding = bindings.get(norm);
-          node.material = new THREE.MeshStandardMaterial({
-            color: binding ? 0x4b5563 : 0x2a2f3a,
-            emissive: binding ? 0x4b5563 : 0x1a1e26,
-            emissiveIntensity: binding ? 0.08 : 0.02,
-            metalness: 0.05,
-            roughness: 0.65,
-            transparent: true,
-            opacity: binding ? 0.78 : 0.2,
-            depthWrite: false,
-            side: THREE.DoubleSide,
-            forceSinglePass: true,
-          });
-          node.renderOrder = 2;
-
-          if (binding) {
-            node.userData.taxonomyMuscleId = binding.muscleId;
-            node.userData.coverage = binding.coverage;
-            node.userData.displayMode = binding.displayMode;
-            node.userData.pickable = binding.pickable;
-            if (binding.pickable) {
-              pickableMeshes.push(node);
-            }
-          }
-        });
-
-        // 深度预处理避免背面肌肉穿透前面半透明肌肉
-        for (const muscle of depthSourceMeshes) {
-          const depthMesh = new THREE.Mesh(
-            muscle.geometry,
-            new THREE.MeshBasicMaterial({
-              colorWrite: false,
-              depthWrite: true,
-              side: THREE.DoubleSide,
-            }),
-          );
-          depthMesh.name = `${muscle.name}.depth`;
-          depthMesh.raycast = () => {};
-          muscle.add(depthMesh);
-        }
-
-        scene.add(gltfScene);
-        modelRef.current = gltfScene;
-        setContract(contractJson);
-        setLoadState("ready");
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setErrorMsg(err instanceof Error ? err.message : "3D 模型加载失败");
-        setLoadState("error");
       });
+    }
 
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      requestRenderRef.current = null;
+      if (stage.onContextLost) stage.onContextLost = null;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (hoverRafId) cancelAnimationFrame(hoverRafId);
       ro.disconnect();
-      controls.removeEventListener("start", onControlsStart);
-      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-      renderer.domElement.removeEventListener("pointermove", onPointerMove);
-      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
-      renderer.domElement.removeEventListener("pointerup", onPointerUp);
-      controls.dispose();
-      dracoLoader.dispose();
-      scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry?.dispose();
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) m?.dispose();
-        }
-      });
-      renderer.dispose();
-      modelRef.current = null;
-      controlsRef.current = null;
-      cameraRef.current = null;
+      io?.disconnect();
+      stage.controls.removeEventListener("start", onControlsStart);
+      stage.controls.removeEventListener("change", onControlsChange);
+      dom.removeEventListener("pointerdown", onPointerDown);
+      dom.removeEventListener("pointermove", onPointerMove);
+      dom.removeEventListener("pointerleave", onPointerLeave);
+      dom.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointerup", onWindowPointerEnd);
+      window.removeEventListener("pointercancel", onWindowPointerEnd);
+      window.removeEventListener("scroll", onInvalidateRect, true);
+      window.removeEventListener("resize", onInvalidateRect);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      dom.style.cursor = "";
+      if (dom.parentNode === container) {
+        container.removeChild(dom);
+      }
+      stageRef.current = null;
     };
   }, [webglOk]);
 
-  // 动态刷新肌群着色与可见性（不重建场景）
+  // 动态刷新肌群着色与可见性（直接迭代 muscleGroups Map，不遍历整棵场景树）
   useEffect(() => {
-    const model = modelRef.current;
-    if (!model || loadState !== "ready") return;
+    const stage = stageRef.current;
+    if (!stage || loadState !== "ready") return;
 
-    const tmpColor = new THREE.Color();
-    const highlightColor = new THREE.Color(0x5ef2ff);
     const hasSelection = Boolean(selectedId);
+    stage.unboundMaterial.opacity = hasSelection ? 0.14 : 0.22;
 
-    model.traverse((node) => {
-      if (!(node instanceof THREE.Mesh)) return;
-      if (node.name.endsWith(".depth")) return;
-      const muscleId = node.userData.taxonomyMuscleId as string | undefined;
-      const mat = node.material;
-      if (!(mat instanceof THREE.MeshStandardMaterial)) return;
-
-      if (!muscleId) {
-        mat.opacity = hasSelection ? 0.14 : 0.22;
-        return;
-      }
-
+    for (const [muscleId, group] of stage.muscleGroups.entries()) {
       const isSelected = selectedId === muscleId;
       const isHovered = hoveredId === muscleId;
-      node.visible =
-        showDeep || node.userData.displayMode !== "professional" || isSelected;
+      const visible = showDeep || group.displayMode !== "professional" || isSelected;
+      for (const mesh of group.meshes) {
+        mesh.visible = visible;
+      }
 
-      const { opacity } = computeMuscleColor(mode, muscles[muscleId], maxVolume, tmpColor);
+      const mat = group.material;
+      const { opacity } = computeMuscleColor(mode, muscles[muscleId], maxVolume, TMP_COLOR);
 
       if (isSelected) {
-        mat.color.copy(highlightColor);
-        mat.emissive.copy(highlightColor);
+        mat.color.copy(COLOR_HIGHLIGHT);
+        mat.emissive.copy(COLOR_HIGHLIGHT);
         mat.emissiveIntensity = 0.42;
         mat.opacity = 1.0;
       } else {
-        mat.color.copy(tmpColor);
-        mat.emissive.copy(tmpColor);
+        mat.color.copy(TMP_COLOR);
+        mat.emissive.copy(TMP_COLOR);
         mat.emissiveIntensity = isHovered ? 0.28 : 0.08;
-        const baseOp = node.userData.coverage === "partial" ? Math.min(opacity, 0.66) : opacity;
+        const baseOp = group.coverage === "partial" ? Math.min(opacity, 0.66) : opacity;
         mat.opacity = isHovered
           ? Math.max(baseOp, 0.96)
           : hasSelection
             ? baseOp * 0.42
             : baseOp;
       }
-    });
+    }
+
+    // 同步当前可拾取的可见网格集合
+    visiblePickableRef.current = stage.pickableMeshes.filter((m) => m.visible);
+    requestRenderRef.current?.();
   }, [loadState, mode, muscles, maxVolume, selectedId, hoveredId, showDeep]);
 
+  // 自动旋转开启时唤醒按需渲染循环
+  useEffect(() => {
+    if (autoRotate && loadState === "ready") {
+      requestRenderRef.current?.();
+    }
+  }, [autoRotate, loadState]);
+
   const jumpPreset = (preset: CameraPreset) => {
-    const camera = cameraRef.current;
-    const controls = controlsRef.current;
-    if (!camera || !controls) return;
+    const stage = stageRef.current;
+    if (!stage) return;
     setAutoRotate(false);
     cameraAnimRef.current = {
-      fromOffset: camera.position.clone().sub(controls.target),
+      fromOffset: stage.camera.position.clone().sub(stage.controls.target),
       toOffset: PRESET_OFFSETS[preset].clone(),
       startTime: performance.now(),
       duration: 350,
     };
+    requestRenderRef.current?.();
   };
 
   if (loadState === "error") {

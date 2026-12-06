@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { cachedApi, getCached, invalidateCache } from "../cache";
 import { Icon } from "../components/Icon";
 import type { PlanModule, ShareRow, WorkoutPlanDetail } from "../types";
 import { PlanRunner } from "./PlanRunner";
@@ -16,25 +17,34 @@ function kindMeta(kind: ShareRow["kind"]): {
 }
 
 export function SquarePane() {
-  const [items, setItems] = useState<ShareRow[]>([]);
-  const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"" | "pt_session" | "self_training" | "group_class">("");
+  const listPath = filter ? `/api/shares?kind=${filter}` : "/api/shares";
+  const initialList = getCached<{ items: ShareRow[] }>(listPath);
+  const [items, setItems] = useState<ShareRow[]>(() => initialList?.items || []);
+  const [loading, setLoading] = useState(() => !initialList);
   const [opened, setOpened] = useState<ShareRow | null>(null);
   const [runPlan, setRunPlan] = useState<WorkoutPlanDetail | null>(null);
 
-  const reload = async () => {
-    setLoading(true);
-    try {
-      const q = filter ? `?kind=${filter}` : "";
-      const d = await api<{ items: ShareRow[] }>(`/api/shares${q}`);
-      setItems(d.items);
-    } finally {
-      setLoading(false);
-    }
-  };
   useEffect(() => {
-    reload();
-  }, [filter]);
+    let cancelled = false;
+    const hit = getCached<{ items: ShareRow[] }>(listPath);
+    if (hit) {
+      setItems(hit.items || []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    cachedApi<{ items: ShareRow[] }>(listPath, { ttlMs: 30_000 })
+      .then((d) => {
+        if (!cancelled) setItems(d.items || []);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [listPath]);
 
   if (runPlan) return <PlanRunner plan={runPlan} onBack={() => setRunPlan(null)} />;
 
@@ -117,13 +127,22 @@ function ShareDetailModal({
   onClose: () => void;
   onRun: (plan: WorkoutPlanDetail) => void;
 }) {
-  const [detail, setDetail] = useState<ShareDetailResponse | null>(null);
+  const detailPath = `/api/shares/${share.id}`;
+  const [detail, setDetail] = useState<ShareDetailResponse | null>(
+    () => getCached<ShareDetailResponse>(detailPath),
+  );
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    api<ShareDetailResponse>(`/api/shares/${share.id}`).then(setDetail);
-  }, [share.id]);
+    let cancelled = false;
+    cachedApi<ShareDetailResponse>(detailPath, { ttlMs: 60_000 })
+      .then((d) => { if (!cancelled) setDetail(d); })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [detailPath]);
 
   const meta = kindMeta(share.kind);
 
@@ -135,6 +154,7 @@ function ShareDetailModal({
         method: "POST",
         body: JSON.stringify({ name: detail?.title || share.title }),
       });
+      invalidateCache("/api/shares");
       setMsg(`已抄入我的计划（#${r.plan_id}）`);
     } catch (e: any) {
       setMsg("抄课失败: " + (e?.data?.message || e?.data?.error || e?.message));
@@ -280,6 +300,7 @@ export function MySharesPane() {
   const remove = async (id: number) => {
     if (!confirm("撤回这条分享？")) return;
     await api(`/api/shares/${id}`, { method: "DELETE" });
+    invalidateCache("/api/shares");
     reload();
   };
 

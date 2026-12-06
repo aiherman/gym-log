@@ -4,7 +4,7 @@
 import type { D1Database, ExecutionContext } from "../env";
 import { getCachedAnalytics, setCachedAnalytics } from "../lib/analytics-cache";
 import { monthsAgoBjt, todayBjt } from "../lib/date";
-import { zoneSqlExpr } from "../lib/domain";
+import { classifyPrimaryMusclesZone } from "../lib/domain";
 import { json } from "../lib/http";
 import type { RouteContext, Router } from "../lib/router";
 import { getMuscleStats } from "./exercises";
@@ -13,7 +13,8 @@ export interface StrengthGrowthDayRow {
   motion_name: string;
   motion_id: number;
   motion_image: string | null;
-  zone: string | null;
+  zone?: string | null;
+  primary_muscles?: string | null;
   date: string;
   day_max: number;
 }
@@ -108,64 +109,68 @@ export function computeStrengthGrowth(rows: StrengthGrowthDayRow[]): {
       motion_name: string;
       motion_image: string | null;
       zone: string;
-      days: number;
-      first_date: string;
-      first_kg: number;
-      last_date: string;
-      last_kg: number;
-      peak_kg: number;
+      dayMaxMap: Map<string, number>;
     }
   >();
 
   for (const r of rows) {
     const kg = Number(r.day_max) || 0;
     if (kg <= 0 || !r.motion_name) continue;
-    const cur = byMotion.get(r.motion_name);
+    const rowZone = r.zone || classifyPrimaryMusclesZone(r.primary_muscles);
+    let cur = byMotion.get(r.motion_name);
     if (!cur) {
+      const dayMaxMap = new Map<string, number>();
+      dayMaxMap.set(r.date, kg);
       byMotion.set(r.motion_name, {
         motion_id: r.motion_id,
         motion_name: r.motion_name,
         motion_image: r.motion_image ?? null,
-        zone: r.zone || "other",
-        days: 1,
-        first_date: r.date,
-        first_kg: kg,
-        last_date: r.date,
-        last_kg: kg,
-        peak_kg: kg,
+        zone: rowZone || "other",
+        dayMaxMap,
       });
     } else {
-      cur.days += 1;
       if (r.motion_id < cur.motion_id) cur.motion_id = r.motion_id;
       if (!cur.motion_image && r.motion_image) cur.motion_image = r.motion_image;
-      if ((cur.zone === "other" || !cur.zone) && r.zone) cur.zone = r.zone;
-      if (r.date < cur.first_date) {
-        cur.first_date = r.date;
-        cur.first_kg = kg;
+      if ((cur.zone === "other" || !cur.zone) && rowZone && rowZone !== "other") cur.zone = rowZone;
+      const prevKg = cur.dayMaxMap.get(r.date);
+      if (prevKg === undefined || kg > prevKg) {
+        cur.dayMaxMap.set(r.date, kg);
       }
-      if (r.date > cur.last_date) {
-        cur.last_date = r.date;
-        cur.last_kg = kg;
-      }
-      if (kg > cur.peak_kg) cur.peak_kg = kg;
     }
   }
 
   const all: StrengthGrowthItem[] = [];
   for (const m of byMotion.values()) {
-    if (m.days < 3) continue;
-    if (m.peak_kg <= m.first_kg) continue;
+    const days = m.dayMaxMap.size;
+    if (days < 3) continue;
+    let firstDate = "";
+    let firstKg = 0;
+    let lastDate = "";
+    let lastKg = 0;
+    let peakKg = 0;
+    for (const [dt, kg] of m.dayMaxMap.entries()) {
+      if (!firstDate || dt < firstDate) {
+        firstDate = dt;
+        firstKg = kg;
+      }
+      if (!lastDate || dt > lastDate) {
+        lastDate = dt;
+        lastKg = kg;
+      }
+      if (kg > peakKg) peakKg = kg;
+    }
+    if (peakKg <= firstKg) continue;
     all.push({
       motion_id: m.motion_id,
       motion_name: m.motion_name,
       motion_image: m.motion_image,
-      first_kg: m.first_kg,
-      peak_kg: m.peak_kg,
-      last_kg: m.last_kg,
-      delta_kg: Math.round((m.peak_kg - m.first_kg) * 10) / 10,
-      days: m.days,
-      first_date: m.first_date,
-      last_date: m.last_date,
+      first_kg: firstKg,
+      peak_kg: peakKg,
+      last_kg: lastKg,
+      delta_kg: Math.round((peakKg - firstKg) * 10) / 10,
+      days,
+      first_date: firstDate,
+      last_date: lastDate,
       zone: m.zone || "other",
     });
   }
@@ -179,57 +184,115 @@ export function computeStrengthGrowth(rows: StrengthGrowthDayRow[]): {
 }
 
 function strengthGrowthStmt(db: D1Database, userId: string) {
-  const zoneExpr = zoneSqlExpr("e");
   return db.prepare(
-    `SELECT e.name AS motion_name,
-            MIN(a.motion_id) AS motion_id,
-            MAX(e.image) AS motion_image,
-            MAX(CASE WHEN e.primary_muscles IS NOT NULL AND e.primary_muscles != '' THEN ${zoneExpr} END) AS zone,
-            a.date,
-            MAX(a.rm_kg) AS day_max
-     FROM action_sets a
-     JOIN exercises e ON e.motion_id = a.motion_id
-     WHERE a.user_id=? AND a.rm_kg IS NOT NULL AND a.rm_kg > 0
-       AND e.name IS NOT NULL AND e.name != ''
-     GROUP BY e.name, a.date
-     ORDER BY e.name, a.date ASC`,
+    `WITH by_md AS (
+       SELECT motion_id, date, MAX(rm_kg) AS day_max
+       FROM action_sets
+       WHERE user_id=? AND rm_kg IS NOT NULL AND rm_kg > 0
+       GROUP BY motion_id, date
+     )
+     SELECT e.name AS motion_name,
+            d.motion_id,
+            e.image AS motion_image,
+            e.primary_muscles,
+            d.date,
+            d.day_max
+     FROM by_md d
+     JOIN exercises e ON e.motion_id = d.motion_id
+     WHERE e.name IS NOT NULL AND e.name != ''`,
   ).bind(userId);
 }
 
 function hotMotionsStmt(db: D1Database, userId: string, cutoff: string) {
-  const zoneExpr = zoneSqlExpr("e");
   return db.prepare(
-    `SELECT e.name AS motion_name,
-            MIN(a.motion_id) AS motion_id,
-            MAX(e.image) AS motion_image,
-            MAX(CASE WHEN e.primary_muscles IS NOT NULL AND e.primary_muscles != '' THEN ${zoneExpr} END) AS zone,
-            COUNT(DISTINCT a.date) AS days,
-            COUNT(*) AS total_sets,
-            SUM(COALESCE(a.rm_kg, 0) * COALESCE(a.times, 0)) AS total_capacity_kg,
-            SUM(COALESCE(a.times, 0)) AS total_reps,
-            MAX(a.rm_kg) AS peak_kg
-     FROM action_sets a
-     JOIN exercises e ON e.motion_id = a.motion_id
-     WHERE a.user_id=? AND a.date >= ?
-       AND e.name IS NOT NULL AND e.name != ''
-     GROUP BY e.name
-     HAVING days >= 2 AND total_capacity_kg > 0`,
+    `WITH by_md AS (
+       SELECT motion_id, date,
+              COUNT(*) AS day_sets,
+              SUM(COALESCE(rm_kg, 0) * COALESCE(times, 0)) AS day_cap,
+              SUM(COALESCE(times, 0)) AS day_reps,
+              MAX(rm_kg) AS day_peak
+       FROM action_sets
+       WHERE user_id=? AND date >= ?
+       GROUP BY motion_id, date
+     )
+     SELECT e.name AS motion_name,
+            d.motion_id,
+            e.image AS motion_image,
+            e.primary_muscles,
+            d.date,
+            d.day_sets,
+            d.day_cap,
+            d.day_reps,
+            d.day_peak
+     FROM by_md d
+     JOIN exercises e ON e.motion_id = d.motion_id
+     WHERE e.name IS NOT NULL AND e.name != ''`,
   ).bind(userId, cutoff);
 }
 
 function formatHotMotions(rows: any[], cutoff: string): { upper: any[]; lower: any[]; since: string } {
-  const all = rows.map((r) => ({
-    motion_id: r.motion_id,
-    motion_name: r.motion_name,
-    motion_image: r.motion_image,
-    days: r.days,
-    total_sets: r.total_sets,
-    total_capacity_kg: Number(r.total_capacity_kg) || 0,
-    total_reps: Number(r.total_reps) || 0,
-    peak_kg: r.peak_kg,
-    zone: r.zone || "other",
-    score: 0 as number,
-  }));
+  const byMotion = new Map<
+    string,
+    {
+      motion_id: number;
+      motion_name: string;
+      motion_image: string | null;
+      dates: Set<string>;
+      total_sets: number;
+      total_capacity_kg: number;
+      total_reps: number;
+      peak_kg: number | null;
+      zone: string;
+    }
+  >();
+
+  for (const r of rows) {
+    if (!r.motion_name) continue;
+    const rowZone = r.zone || classifyPrimaryMusclesZone(r.primary_muscles);
+    const rowPeak = r.day_peak !== null && r.day_peak !== undefined ? Number(r.day_peak) : null;
+    let cur = byMotion.get(r.motion_name);
+    if (!cur) {
+      const dates = new Set<string>();
+      if (r.date) dates.add(r.date);
+      byMotion.set(r.motion_name, {
+        motion_id: r.motion_id,
+        motion_name: r.motion_name,
+        motion_image: r.motion_image ?? null,
+        dates,
+        total_sets: Number(r.day_sets) || 0,
+        total_capacity_kg: Number(r.day_cap) || 0,
+        total_reps: Number(r.day_reps) || 0,
+        peak_kg: rowPeak,
+        zone: rowZone || "other",
+      });
+    } else {
+      if (r.motion_id < cur.motion_id) cur.motion_id = r.motion_id;
+      if (!cur.motion_image && r.motion_image) cur.motion_image = r.motion_image;
+      if ((cur.zone === "other" || !cur.zone) && rowZone && rowZone !== "other") cur.zone = rowZone;
+      if (r.date) cur.dates.add(r.date);
+      cur.total_sets += Number(r.day_sets) || 0;
+      cur.total_capacity_kg += Number(r.day_cap) || 0;
+      cur.total_reps += Number(r.day_reps) || 0;
+      if (rowPeak !== null && (cur.peak_kg === null || rowPeak > cur.peak_kg)) {
+        cur.peak_kg = rowPeak;
+      }
+    }
+  }
+
+  const all = [...byMotion.values()]
+    .map((m) => ({
+      motion_id: m.motion_id,
+      motion_name: m.motion_name,
+      motion_image: m.motion_image,
+      days: m.dates.size,
+      total_sets: m.total_sets,
+      total_capacity_kg: m.total_capacity_kg,
+      total_reps: m.total_reps,
+      peak_kg: m.peak_kg,
+      zone: m.zone,
+      score: 0 as number,
+    }))
+    .filter((x) => x.days >= 2 && x.total_capacity_kg > 0);
 
   const scoreOf = (subset: typeof all) => {
     const maxCap = Math.max(...subset.map((x) => x.total_capacity_kg), 1);
