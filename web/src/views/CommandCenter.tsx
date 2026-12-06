@@ -1,6 +1,45 @@
-import { useEffect, useState } from "react";
+import { Component, type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { api } from "../api";
+import { BodyMap } from "../components/BodyMap";
+import type { Muscle3DStat } from "../components/BodyMap3D";
 import { Icon } from "../components/Icon";
+
+const BodyMap3D = lazy(() => import("../components/BodyMap3D"));
+
+class Body3DErrorBoundary extends Component<
+  { onFallback: () => void; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    // Fall back quietly to 2D body map if 3D chunk or WebGL throws
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="bm-card">
+          <div className="bm3d-fallback">
+            <div style={{ fontSize: 13, fontWeight: 600 }}>3D 视图加载失败</div>
+            <button
+              type="button"
+              className="btn-g bm3d-fallback-btn"
+              onClick={() => {
+                this.setState({ hasError: false });
+                this.props.onFallback();
+              }}
+            >
+              切换至 2D 人体图
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface Briefing {
   today: string;
@@ -13,6 +52,7 @@ interface Briefing {
   status_text: string;
   recent_parts_hit: { key: string; label: string }[];
   recommend_parts: { key: string; label: string; days_since: number }[];
+  part_days_since?: Record<string, number>;
 }
 interface Weekly {
   this_week: { sessions: number; capacity_kg: number; sets: number };
@@ -25,11 +65,13 @@ interface Weekly {
 interface PRItem { motion_id: number; motion_name: string; date: string; pr_kg: number; previous_max_kg: number | null; delta_kg: number | null }
 interface ChaseItem { motion_id: number; motion_name: string; peak_kg: number; next_milestone_kg: number; gap_kg: number; days: number; last_date: string }
 interface PRData { new_prs: PRItem[]; new_pr_count: number; chase_list: ChaseItem[] }
+interface Muscles3DData { today: string; week_start: string; muscles: Record<string, Muscle3DStat> }
 
 export default function CommandCenter({ onNavigate }: { onNavigate?: (path: string) => void }) {
   const [brief, setBrief] = useState<Briefing | null>(null);
   const [weekly, setWeekly] = useState<Weekly | null>(null);
   const [prs, setPrs] = useState<PRData | null>(null);
+  const [muscles3D, setMuscles3D] = useState<Muscles3DData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,8 +79,9 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
       api<Briefing>("/api/cc/briefing"),
       api<Weekly>("/api/cc/weekly"),
       api<PRData>("/api/cc/prs"),
+      api<Muscles3DData>("/api/cc/muscles").catch(() => null),
     ])
-      .then(([b, w, p]) => { setBrief(b); setWeekly(w); setPrs(p); })
+      .then(([b, w, p, m]) => { setBrief(b); setWeekly(w); setPrs(p); setMuscles3D(m); })
       .catch((e) => setError(e?.message || "加载失败"));
   }, []);
 
@@ -58,8 +101,14 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
       {/* ============ PR 榜 ============ */}
       <PRBlock prs={prs} />
 
-      {/* ============ 部位平衡雷达 ============ */}
-      <RadarBlock weekly={weekly} recommend={brief.recommend_parts} />
+      {/* ============ 3D 肌肉 / 2D 人体图 / 部位平衡雷达 ============ */}
+      <RadarBlock
+        weekly={weekly}
+        recommend={brief.recommend_parts}
+        partDaysSince={brief.part_days_since}
+        muscles3D={muscles3D?.muscles || {}}
+        onTrainPart={(part) => nav("ai/" + encodeURIComponent(part))}
+      />
 
       <div style={{ height: 40 }} />
     </>
@@ -215,8 +264,21 @@ function PRBlock({ prs }: { prs: PRData }) {
   );
 }
 
-// ---------- 部位雷达 ----------
-function RadarBlock({ weekly, recommend }: { weekly: Weekly; recommend: Briefing["recommend_parts"] }) {
+// ---------- 3D 肌肉 / 2D 人体图 & 部位雷达 ----------
+function RadarBlock({
+  weekly,
+  recommend,
+  partDaysSince,
+  muscles3D,
+  onTrainPart,
+}: {
+  weekly: Weekly;
+  recommend: Briefing["recommend_parts"];
+  partDaysSince?: Record<string, number>;
+  muscles3D: Record<string, Muscle3DStat>;
+  onTrainPart: (part: string) => void;
+}) {
+  const [view, setView] = useState<"3d" | "bodymap" | "radar">("3d");
   const parts = weekly.radar;
   const total = parts.reduce((s, p) => s + p.value, 0);
   const maxVal = Math.max(...parts.map((p) => p.value), 1);
@@ -238,16 +300,66 @@ function RadarBlock({ weekly, recommend }: { weekly: Weekly; recommend: Briefing
 
   return (
     <>
-      <div className="slabel">部位平衡 · 近 7 天 BALANCE</div>
-      <div className="growth-sub">目标：各部位相对均衡分布</div>
-
-      {total === 0 ? (
-        <div className="empty" style={{ padding: 20, margin: "0 0 20px" }}>
-          <div style={{ fontSize: 13, color: "var(--text-3)" }}>本周还没有训练数据</div>
+      <div className="slabel" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <span>肌群热力 · 部位平衡 BALANCE</span>
+        <div className="bm-view-tabs">
+          <button
+            type="button"
+            className={`bm-view-tab ${view === "3d" ? "active" : ""}`}
+            onClick={() => setView("3d")}
+          >
+            3D 肌肉
+          </button>
+          <button
+            type="button"
+            className={`bm-view-tab ${view === "bodymap" ? "active" : ""}`}
+            onClick={() => setView("bodymap")}
+          >
+            2D 人体
+          </button>
+          <button
+            type="button"
+            className={`bm-view-tab ${view === "radar" ? "active" : ""}`}
+            onClick={() => setView("radar")}
+          >
+            雷达图
+          </button>
         </div>
+      </div>
+
+      {view === "3d" ? (
+        <Body3DErrorBoundary onFallback={() => setView("bodymap")}>
+          <Suspense
+            fallback={
+              <div className="bm-card">
+                <div className="bm3d-stage" style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <div className="bm3d-loading" style={{ background: "transparent" }}>
+                    <div className="bm3d-spinner" />
+                    <span>加载 3D 渲染器…</span>
+                  </div>
+                </div>
+              </div>
+            }
+          >
+            <BodyMap3D
+              muscles={muscles3D}
+              onTrainPart={onTrainPart}
+              onFallback2D={() => setView("bodymap")}
+            />
+          </Suspense>
+        </Body3DErrorBoundary>
+      ) : view === "bodymap" ? (
+        <BodyMap radar={parts} partDaysSince={partDaysSince} />
       ) : (
-        <div className="cc-radar-wrap">
-          <svg viewBox="0 0 260 260" className="cc-radar">
+        <>
+          <div className="growth-sub">目标：各部位相对均衡分布</div>
+          {total === 0 ? (
+            <div className="empty" style={{ padding: 20, margin: "0 0 20px" }}>
+              <div style={{ fontSize: 13, color: "var(--text-3)" }}>本周还没有训练数据</div>
+            </div>
+          ) : (
+            <div className="cc-radar-wrap">
+              <svg viewBox="0 0 260 260" className="cc-radar">
             {/* 网格环 */}
             {rings.map((ring, ri) => (
               <polygon
@@ -288,6 +400,8 @@ function RadarBlock({ weekly, recommend }: { weekly: Weekly; recommend: Briefing
             })}
           </svg>
         </div>
+      )}
+        </>
       )}
 
       {recommend.length > 0 && total > 0 && (

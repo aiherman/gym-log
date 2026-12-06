@@ -106,6 +106,11 @@ export class Router {
         message: err.message,
         stack: err.stack,
       }));
+      if (/exceeded D1.*limit|code:\s*7500|D1_ERROR.*7500/i.test(err.message)) {
+        return errorJson("d1_quota_exceeded", 503, {
+          message: "今日数据库免费读取额度已用完，将于北京时间 08:00 自动重置",
+        });
+      }
       return errorJson("server_error", 500, { message: "服务器内部错误，请稍后重试" });
     }
   }

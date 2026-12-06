@@ -297,7 +297,7 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
 
   let aiResp: unknown;
   try {
-    aiResp = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+    aiResp = await env.AI.run("@cf/qwen/qwen3-30b-a3b-fp8", {
       messages: [
         { role: "system", content: sys },
         { role: "user", content: user },

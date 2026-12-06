@@ -14,21 +14,48 @@ export function registerStatsRoutes(router: Router) {
   router.get("/api/stats/hot-motions", ({ env, targetUserId }) => statsHotMotions(env, targetUserId!));
   router.get("/api/stats/top-classes", ({ env, targetUserId }) => statsTopClasses(env, targetUserId!));
   router.get("/api/stats/top-trainers", ({ env, targetUserId }) => statsTopTrainers(env, targetUserId!));
+  router.get("/api/stats/1rm-motions", ({ env, targetUserId }) => statsOneRMMotions(env, targetUserId!));
   router.get(/^\/api\/stats\/pr\/(\d+)$/, ({ env, targetUserId, params }: RouteContext) =>
     statsPR(env, targetUserId!, Number(params[0])),
   );
 }
 
+/** Epley 公式估算 1RM（reps<=1 直接返回负重，reps 上限截断 30 避免高次畸变） */
+export function calcEstimated1RM(weightKg: number, reps: number): number {
+  if (!Number.isFinite(weightKg) || weightKg <= 0) return 0;
+  const r = Number.isFinite(reps) && reps > 0 ? Math.min(reps, 30) : 1;
+  if (r <= 1) return Math.round(weightKg * 10) / 10;
+  return Math.round(weightKg * (1 + r / 30) * 10) / 10;
+}
+
 async function statsMonthly(env: Env, userId: string): Promise<Response> {
-  const rows = await env.DB.prepare(
-    `SELECT month,
-            COUNT(*) AS session_count,
-            SUM(CASE WHEN training_type_label='私教' THEN 1 ELSE 0 END) AS pt_count,
-            SUM(CASE WHEN training_type_label='团体课' THEN 1 ELSE 0 END) AS group_count,
-            (SELECT COALESCE(SUM(rm_kg*times),0) FROM action_sets act WHERE act.user_id=sessions.user_id AND substr(act.date,1,7)=sessions.month AND rm_kg IS NOT NULL AND times IS NOT NULL) AS total_capacity_kg
-     FROM sessions WHERE user_id=? GROUP BY month ORDER BY month`,
-  ).bind(userId).all();
-  return json({ items: rows.results || [] });
+  const [sessRows, capRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT month,
+              COUNT(*) AS session_count,
+              SUM(CASE WHEN training_type_label='私教' THEN 1 ELSE 0 END) AS pt_count,
+              SUM(CASE WHEN training_type_label='团体课' THEN 1 ELSE 0 END) AS group_count
+       FROM sessions WHERE user_id=? GROUP BY month ORDER BY month`,
+    ).bind(userId).all<any>(),
+    env.DB.prepare(
+      `SELECT substr(date, 1, 7) AS month,
+              COALESCE(SUM(rm_kg * times), 0) AS total_capacity_kg
+       FROM action_sets
+       WHERE user_id=? AND rm_kg IS NOT NULL AND times IS NOT NULL
+       GROUP BY substr(date, 1, 7)`,
+    ).bind(userId).all<{ month: string; total_capacity_kg: number }>(),
+  ]);
+
+  const capByMonth = new Map<string, number>();
+  for (const r of capRows.results || []) {
+    capByMonth.set(r.month, Number(r.total_capacity_kg) || 0);
+  }
+
+  const items = (sessRows.results || []).map((r) => ({
+    ...r,
+    total_capacity_kg: capByMonth.get(r.month) ?? 0,
+  }));
+  return json({ items });
 }
 
 async function statsBodyPart(env: Env, userId: string): Promise<Response> {
@@ -43,107 +70,213 @@ async function statsBodyPart(env: Env, userId: string): Promise<Response> {
   return json({ items: rows.results || [] });
 }
 
+async function statsOneRMMotions(env: Env, userId: string): Promise<Response> {
+  const rows = await env.DB.prepare(
+    `SELECT a.motion_id,
+            e.name AS motion_name,
+            COUNT(DISTINCT a.date) AS days,
+            MAX(a.rm_kg) AS peak_kg,
+            MAX(a.date) AS last_date
+     FROM action_sets a
+     JOIN exercises e ON e.motion_id = a.motion_id
+     WHERE a.user_id=? AND a.rm_kg IS NOT NULL AND a.rm_kg > 0
+       AND e.name IS NOT NULL AND e.name != ''
+     GROUP BY a.motion_id, e.name
+     HAVING days >= 2
+     ORDER BY days DESC, last_date DESC
+     LIMIT 20`,
+  ).bind(userId).all<any>();
+  return json({ items: rows.results || [] });
+}
+
 async function statsPR(env: Env, userId: string, motionId: number): Promise<Response> {
   const rows = await env.DB.prepare(
-    `SELECT date, MAX(rm_kg) AS max_load_kg, MAX(times) AS reps
-     FROM action_sets WHERE user_id=? AND motion_id=? AND rm_kg IS NOT NULL
-     GROUP BY date ORDER BY date`,
-  ).bind(userId, motionId).all();
-  return json({ motion_id: motionId, series: rows.results || [] });
+    `SELECT date, rm_kg, times
+     FROM action_sets
+     WHERE user_id=? AND motion_id=? AND rm_kg IS NOT NULL AND rm_kg > 0
+     ORDER BY date ASC`,
+  ).bind(userId, motionId).all<{ date: string; rm_kg: number; times: number | null }>();
+
+  const byDate = new Map<
+    string,
+    { date: string; max_load_kg: number; reps: number; e1rm_kg: number; best_set_kg: number; best_set_reps: number }
+  >();
+
+  for (const r of rows.results || []) {
+    const kg = Number(r.rm_kg) || 0;
+    const reps = Number(r.times) || 1;
+    const e1rm = calcEstimated1RM(kg, reps);
+    const cur = byDate.get(r.date);
+    if (!cur) {
+      byDate.set(r.date, {
+        date: r.date,
+        max_load_kg: kg,
+        reps,
+        e1rm_kg: e1rm,
+        best_set_kg: kg,
+        best_set_reps: reps,
+      });
+    } else {
+      if (kg > cur.max_load_kg) {
+        cur.max_load_kg = kg;
+        cur.reps = reps;
+      }
+      if (e1rm > cur.e1rm_kg) {
+        cur.e1rm_kg = e1rm;
+        cur.best_set_kg = kg;
+        cur.best_set_reps = reps;
+      }
+    }
+  }
+
+  return json({ motion_id: motionId, series: [...byDate.values()] });
+}
+
+export interface StrengthGrowthDayRow {
+  motion_name: string;
+  motion_id: number;
+  motion_image: string | null;
+  zone: string | null;
+  date: string;
+  day_max: number;
+}
+
+export interface StrengthGrowthItem {
+  motion_id: number;
+  motion_name: string;
+  motion_image: string | null;
+  first_kg: number;
+  peak_kg: number;
+  last_kg: number;
+  delta_kg: number;
+  days: number;
+  first_date: string;
+  last_date: string;
+  zone: string;
+}
+
+export function computeStrengthGrowth(rows: StrengthGrowthDayRow[]): {
+  upper: StrengthGrowthItem[];
+  lower: StrengthGrowthItem[];
+} {
+  const byMotion = new Map<
+    string,
+    {
+      motion_id: number;
+      motion_name: string;
+      motion_image: string | null;
+      zone: string;
+      days: number;
+      first_date: string;
+      first_kg: number;
+      last_date: string;
+      last_kg: number;
+      peak_kg: number;
+    }
+  >();
+
+  for (const r of rows) {
+    const kg = Number(r.day_max) || 0;
+    if (kg <= 0 || !r.motion_name) continue;
+    const cur = byMotion.get(r.motion_name);
+    if (!cur) {
+      byMotion.set(r.motion_name, {
+        motion_id: r.motion_id,
+        motion_name: r.motion_name,
+        motion_image: r.motion_image ?? null,
+        zone: r.zone || "other",
+        days: 1,
+        first_date: r.date,
+        first_kg: kg,
+        last_date: r.date,
+        last_kg: kg,
+        peak_kg: kg,
+      });
+    } else {
+      cur.days += 1;
+      if (r.motion_id < cur.motion_id) cur.motion_id = r.motion_id;
+      if (!cur.motion_image && r.motion_image) cur.motion_image = r.motion_image;
+      if ((cur.zone === "other" || !cur.zone) && r.zone) cur.zone = r.zone;
+      if (r.date < cur.first_date) {
+        cur.first_date = r.date;
+        cur.first_kg = kg;
+      }
+      if (r.date > cur.last_date) {
+        cur.last_date = r.date;
+        cur.last_kg = kg;
+      }
+      if (kg > cur.peak_kg) cur.peak_kg = kg;
+    }
+  }
+
+  const all: StrengthGrowthItem[] = [];
+  for (const m of byMotion.values()) {
+    if (m.days < 3) continue;
+    if (m.peak_kg <= m.first_kg) continue;
+    all.push({
+      motion_id: m.motion_id,
+      motion_name: m.motion_name,
+      motion_image: m.motion_image,
+      first_kg: m.first_kg,
+      peak_kg: m.peak_kg,
+      last_kg: m.last_kg,
+      delta_kg: Math.round((m.peak_kg - m.first_kg) * 10) / 10,
+      days: m.days,
+      first_date: m.first_date,
+      last_date: m.last_date,
+      zone: m.zone || "other",
+    });
+  }
+
+  all.sort((a, b) => b.delta_kg - a.delta_kg);
+
+  return {
+    upper: all.filter((x) => x.zone === "upper").slice(0, 3),
+    lower: all.filter((x) => x.zone === "lower").slice(0, 3),
+  };
 }
 
 async function statsStrengthGrowth(env: Env, userId: string): Promise<Response> {
-  const zoneExpr = zoneSqlExpr("e_pick");
+  const zoneExpr = zoneSqlExpr("e");
   const rows = await env.DB.prepare(
-    `WITH sets AS (
-       SELECT e.name AS motion_name, a.motion_id, a.date, MAX(a.rm_kg) AS day_max
-       FROM action_sets a
-       JOIN exercises e ON e.motion_id = a.motion_id
-       WHERE a.user_id=? AND a.rm_kg IS NOT NULL AND a.rm_kg > 0
-         AND e.name IS NOT NULL AND e.name != ''
-       GROUP BY e.name, a.motion_id, a.date
-     ),
-     name_agg AS (
-       SELECT motion_name, date, MAX(day_max) AS day_max
-       FROM sets GROUP BY motion_name, date
-     ),
-     agg AS (
-       SELECT motion_name,
-              COUNT(*) AS days,
-              MIN(date) AS first_date,
-              MAX(date) AS last_date,
-              MAX(day_max) AS peak_kg
-       FROM name_agg GROUP BY motion_name HAVING days >= 3
-     )
-     SELECT a.motion_name, a.days, a.first_date, a.last_date, a.peak_kg,
-            (SELECT day_max FROM name_agg WHERE motion_name=a.motion_name AND date=a.first_date) AS first_kg,
-            (SELECT day_max FROM name_agg WHERE motion_name=a.motion_name AND date=a.last_date)  AS last_kg,
-            (SELECT image FROM exercises e2 WHERE e2.name = a.motion_name AND e2.image IS NOT NULL LIMIT 1) AS motion_image,
-            (SELECT motion_id FROM exercises e3 WHERE e3.name = a.motion_name ORDER BY motion_id LIMIT 1) AS motion_id,
-            (SELECT ${zoneExpr} FROM exercises e_pick WHERE e_pick.name = a.motion_name AND e_pick.primary_muscles IS NOT NULL LIMIT 1) AS zone
-     FROM agg a
-     WHERE a.peak_kg > (SELECT day_max FROM name_agg WHERE motion_name=a.motion_name AND date=a.first_date)
-     ORDER BY (a.peak_kg - (SELECT day_max FROM name_agg WHERE motion_name=a.motion_name AND date=a.first_date)) DESC`,
-  ).bind(userId).all<any>();
+    `SELECT e.name AS motion_name,
+            MIN(a.motion_id) AS motion_id,
+            MAX(e.image) AS motion_image,
+            MAX(CASE WHEN e.primary_muscles IS NOT NULL AND e.primary_muscles != '' THEN ${zoneExpr} END) AS zone,
+            a.date,
+            MAX(a.rm_kg) AS day_max
+     FROM action_sets a
+     JOIN exercises e ON e.motion_id = a.motion_id
+     WHERE a.user_id=? AND a.rm_kg IS NOT NULL AND a.rm_kg > 0
+       AND e.name IS NOT NULL AND e.name != ''
+     GROUP BY e.name, a.date
+     ORDER BY e.name, a.date ASC`,
+  ).bind(userId).all<StrengthGrowthDayRow>();
 
-  const all = (rows.results || []).map((r) => ({
-    motion_id: r.motion_id,
-    motion_name: r.motion_name,
-    motion_image: r.motion_image,
-    first_kg: r.first_kg,
-    peak_kg: r.peak_kg,
-    last_kg: r.last_kg,
-    delta_kg: Number(r.peak_kg) - Number(r.first_kg),
-    days: r.days,
-    first_date: r.first_date,
-    last_date: r.last_date,
-    zone: r.zone || "other",
-  }));
-
-  return json({
-    upper: all.filter((x) => x.zone === "upper").slice(0, 3),
-    lower: all.filter((x) => x.zone === "lower").slice(0, 3),
-  });
+  return json(computeStrengthGrowth(rows.results || []));
 }
 
 async function statsHotMotions(env: Env, userId: string): Promise<Response> {
   const cutoff = monthsAgoBjt(6);
-  const zoneExpr = zoneSqlExpr("e_pick");
+  const zoneExpr = zoneSqlExpr("e");
 
   const rows = await env.DB.prepare(
-    `WITH raw AS (
-       SELECT e.name AS motion_name,
-              a.date,
-              COUNT(*) AS set_cnt,
-              SUM(COALESCE(a.rm_kg, 0) * COALESCE(a.times, 0)) AS load_vol,
-              SUM(COALESCE(a.times, 0)) AS rep_vol
-       FROM action_sets a
-       JOIN exercises e ON e.motion_id = a.motion_id
-       WHERE a.user_id=? AND a.date >= ?
-         AND e.name IS NOT NULL AND e.name != ''
-       GROUP BY e.name, a.date
-     ),
-     agg AS (
-       SELECT motion_name,
-              COUNT(*) AS days,
-              SUM(set_cnt) AS total_sets,
-              SUM(load_vol) AS total_capacity_kg,
-              SUM(rep_vol) AS total_reps
-       FROM raw
-       GROUP BY motion_name
-       HAVING days >= 2 AND total_capacity_kg > 0
-     )
-     SELECT a.motion_name, a.days, a.total_sets, a.total_capacity_kg, a.total_reps,
-            (SELECT image FROM exercises e2
-             WHERE e2.name = a.motion_name AND e2.image IS NOT NULL LIMIT 1) AS motion_image,
-            (SELECT motion_id FROM exercises e3
-             WHERE e3.name = a.motion_name ORDER BY motion_id LIMIT 1) AS motion_id,
-            (SELECT MAX(rm_kg) FROM action_sets s JOIN exercises e4 ON e4.motion_id=s.motion_id
-             WHERE s.user_id=? AND e4.name=a.motion_name AND s.date >= ?) AS peak_kg,
-            (SELECT ${zoneExpr} FROM exercises e_pick
-             WHERE e_pick.name = a.motion_name AND e_pick.primary_muscles IS NOT NULL LIMIT 1) AS zone
-     FROM agg a`,
-  ).bind(userId, cutoff, userId, cutoff).all<any>();
+    `SELECT e.name AS motion_name,
+            MIN(a.motion_id) AS motion_id,
+            MAX(e.image) AS motion_image,
+            MAX(CASE WHEN e.primary_muscles IS NOT NULL AND e.primary_muscles != '' THEN ${zoneExpr} END) AS zone,
+            COUNT(DISTINCT a.date) AS days,
+            COUNT(*) AS total_sets,
+            SUM(COALESCE(a.rm_kg, 0) * COALESCE(a.times, 0)) AS total_capacity_kg,
+            SUM(COALESCE(a.times, 0)) AS total_reps,
+            MAX(a.rm_kg) AS peak_kg
+     FROM action_sets a
+     JOIN exercises e ON e.motion_id = a.motion_id
+     WHERE a.user_id=? AND a.date >= ?
+       AND e.name IS NOT NULL AND e.name != ''
+     GROUP BY e.name
+     HAVING days >= 2 AND total_capacity_kg > 0`,
+  ).bind(userId, cutoff).all<any>();
 
   const all = (rows.results || []).map((r) => ({
     motion_id: r.motion_id,

@@ -245,6 +245,8 @@ CREATE TABLE IF NOT EXISTS action_sets (
 );
 CREATE INDEX IF NOT EXISTS idx_as_motion ON action_sets(motion_id, date);
 CREATE INDEX IF NOT EXISTS idx_as_user_motion ON action_sets(user_id, motion_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_am ON action_sets(action_motion_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_as_user_date ON action_sets(user_id, date);
 
 
 -- ========== 训练计划 ==========

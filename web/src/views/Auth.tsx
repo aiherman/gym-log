@@ -125,8 +125,9 @@ const ERROR_MAP: Record<string, string> = {
   invite_code_expired: "邀请码已过期",
   invite_code_required: "需要邀请码",
   email_and_password_required: "邮箱和密码必填",
+  d1_quota_exceeded: "今日数据库免费读取额度已用完（北京时间 08:00 自动重置）",
 };
 function errorMsg(e: any): string {
   const code = e?.data?.error || e?.message;
-  return ERROR_MAP[code] || code || "请求失败";
+  return ERROR_MAP[code] || e?.data?.message || code || "请求失败";
 }

@@ -3,9 +3,13 @@
  */
 import { errorJson, json, parseIntSafe } from "../lib/http";
 import type { RouteContext, Router } from "../lib/router";
+import { generateSessionDebrief } from "../services/debrief";
 
 export function registerSessionRoutes(router: Router) {
   router.get("/api/sessions", listSessions);
+  router.get(/^\/api\/sessions\/(-?\d+)\/debrief$/, ({ env, targetUserId, params }) =>
+    generateSessionDebrief(env, targetUserId!, Number(params[0])),
+  );
   router.get(/^\/api\/sessions\/(-?\d+)$/, sessionDetail);
 }
 
@@ -44,10 +48,10 @@ async function sessionDetail({ env, targetUserId, params }: RouteContext): Promi
   const tid = Number(params[0]);
 
   const s = await env.DB.prepare("SELECT * FROM sessions WHERE user_id=? AND training_id=?")
-    .bind(userId, tid).first();
+    .bind(userId, tid).first<any>();
   if (!s) return errorJson("not_found", 404);
 
-  const [body, modules, loadGroups, actions, sets] = await Promise.all([
+  const [body, modules, loadGroups, actions] = await Promise.all([
     env.DB.prepare(
       "SELECT body_part, level FROM session_body_load WHERE user_id=? AND training_id=? ORDER BY CASE level WHEN 'high' THEN 0 WHEN 'mid' THEN 1 ELSE 2 END",
     ).bind(userId, tid).all(),
@@ -64,19 +68,27 @@ async function sessionDetail({ env, targetUserId, params }: RouteContext): Promi
        WHERE am.user_id=? AND am.training_id=?
        ORDER BY am.data_order`,
     ).bind(userId, tid).all<any>(),
-    env.DB.prepare(
-      `SELECT act.action_motion_id, act.data_order, act.required, act.alternate, act.rm_kg, act.times, act.second, act.interval_raw
-       FROM action_sets act
-       WHERE act.user_id=? AND act.action_motion_id IN
-         (SELECT id FROM action_motions WHERE user_id=? AND training_id=?)
-       ORDER BY act.action_motion_id, act.data_order`,
-    ).bind(userId, userId, tid).all<any>(),
   ]);
 
+  const actionList = actions.results || [];
+  const amIdSet = new Set<number>(actionList.map((a) => a.id));
+  const motionIds = [...new Set<number>(actionList.map((a) => Number(a.motion_id)).filter((n) => Number.isFinite(n)))];
+
   const setsByAM = new Map<number, any[]>();
-  for (const row of sets.results || []) {
-    if (!setsByAM.has(row.action_motion_id)) setsByAM.set(row.action_motion_id, []);
-    setsByAM.get(row.action_motion_id)!.push(row);
+  if (motionIds.length > 0 && s.date) {
+    const placeholders = motionIds.map(() => "?").join(",");
+    const sets = await env.DB.prepare(
+      `SELECT action_motion_id, data_order, required, alternate, rm_kg, times, second, interval_raw
+       FROM action_sets
+       WHERE user_id=? AND motion_id IN (${placeholders}) AND date=?
+       ORDER BY action_motion_id, data_order`,
+    ).bind(userId, ...motionIds, s.date).all<any>();
+
+    for (const row of sets.results || []) {
+      if (!amIdSet.has(row.action_motion_id)) continue;
+      if (!setsByAM.has(row.action_motion_id)) setsByAM.set(row.action_motion_id, []);
+      setsByAM.get(row.action_motion_id)!.push(row);
+    }
   }
   const amsByLG = new Map<number, any[]>();
   for (const a of actions.results || []) {

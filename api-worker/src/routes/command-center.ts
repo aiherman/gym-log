@@ -5,12 +5,14 @@ import type { Env } from "../env";
 import { calcStreak, dateOffsetBjt, monthStartBjt, todayBjt } from "../lib/date";
 import { ALL_PART_KEYS, PART_LABEL, PartKey, bodyPartToKey, parseJsonArray } from "../lib/domain";
 import { json } from "../lib/http";
+import { aggregateMuscle3DStates } from "../lib/muscle-3d";
 import type { Router } from "../lib/router";
 
 export function registerCommandCenterRoutes(router: Router) {
   router.get("/api/cc/briefing", ({ env, targetUserId }) => ccBriefing(env, targetUserId!));
   router.get("/api/cc/weekly", ({ env, targetUserId }) => ccWeekly(env, targetUserId!));
   router.get("/api/cc/prs", ({ env, targetUserId }) => ccPRs(env, targetUserId!));
+  router.get("/api/cc/muscles", ({ env, targetUserId }) => ccMuscles(env, targetUserId!));
 }
 
 export async function ccBriefing(env: { DB: Env["DB"] }, userId: string): Promise<Response> {
@@ -118,6 +120,10 @@ export async function ccBriefing(env: { DB: Env["DB"] }, userId: string): Promis
     statusText = `已 ${daysSinceLast} 天没练 · 从今天重新开始`;
   }
 
+  const partDaysSince = Object.fromEntries(
+    ALL_PART_KEYS.map((p) => [p, partLast[p] ?? 999]),
+  ) as Record<PartKey, number>;
+
   return json({
     today,
     total_train_days: totalDays,
@@ -129,6 +135,7 @@ export async function ccBriefing(env: { DB: Env["DB"] }, userId: string): Promis
     status_text: statusText,
     recent_parts_hit: [...recentPartsHit].map((k) => ({ key: k, label: PART_LABEL[k] })),
     recommend_parts: recommendCandidates,
+    part_days_since: partDaysSince,
   });
 }
 
@@ -213,88 +220,182 @@ async function aggregateWeek(env: { DB: Env["DB"] }, userId: string, start: stri
   };
 }
 
-export async function ccPRs(env: { DB: Env["DB"] }, userId: string): Promise<Response> {
-  const monthStart = monthStartBjt();
+export interface PRDayRow {
+  motion_name: string;
+  motion_id: number;
+  date: string;
+  day_max: number;
+}
 
-  const [newPRRows, peakRows] = await Promise.all([
-    env.DB.prepare(
-      `WITH day_max AS (
-         SELECT e.name AS motion_name, a.date, MAX(a.rm_kg) AS day_max
-         FROM action_sets a JOIN exercises e ON e.motion_id = a.motion_id
-         WHERE a.user_id=? AND a.rm_kg > 0 AND e.name IS NOT NULL
-         GROUP BY e.name, a.date
-       ),
-       hist_before AS (
-         SELECT motion_name, MAX(day_max) AS pre_max
-         FROM day_max WHERE date < ?
-         GROUP BY motion_name
-       ),
-       this_month AS (
-         SELECT motion_name, date, day_max
-         FROM day_max WHERE date >= ?
-       )
-       SELECT tm.motion_name, tm.date, tm.day_max,
-              COALESCE(hb.pre_max, 0) AS previous_max,
-              (SELECT motion_id FROM exercises WHERE name = tm.motion_name LIMIT 1) AS motion_id
-       FROM this_month tm
-       LEFT JOIN hist_before hb ON hb.motion_name = tm.motion_name
-       WHERE tm.day_max > COALESCE(hb.pre_max, 0)
-       ORDER BY tm.day_max DESC, tm.date DESC
-       LIMIT 20`,
-    ).bind(userId, monthStart, monthStart).all<any>(),
-    env.DB.prepare(
-      `SELECT e.name AS motion_name, MAX(a.rm_kg) AS peak_kg,
-              COUNT(DISTINCT a.date) AS days,
-              MAX(a.date) AS last_date,
-              (SELECT motion_id FROM exercises WHERE name = e.name LIMIT 1) AS motion_id
-       FROM action_sets a JOIN exercises e ON e.motion_id = a.motion_id
-       WHERE a.user_id=? AND a.rm_kg > 0 AND e.name IS NOT NULL
-       GROUP BY e.name
-       HAVING days >= 3 AND peak_kg >= 20
-       ORDER BY peak_kg DESC`,
-    ).bind(userId).all<any>(),
-  ]);
+export function computePRsAndChase(rows: PRDayRow[], monthStart: string) {
+  const byMotion = new Map<
+    string,
+    {
+      motion_id: number;
+      motion_name: string;
+      days: number;
+      last_date: string;
+      peak_kg: number;
+      pre_max: number;
+      month_best: { day_max: number; date: string } | null;
+    }
+  >();
 
-  const seen = new Set<string>();
-  const newPRs = (newPRRows.results || [])
-    .filter((r) => {
-      if (seen.has(r.motion_name)) return false;
-      seen.add(r.motion_name);
-      return true;
+  for (const r of rows) {
+    const kg = Number(r.day_max) || 0;
+    if (kg <= 0 || !r.motion_name) continue;
+    let cur = byMotion.get(r.motion_name);
+    if (!cur) {
+      cur = {
+        motion_id: r.motion_id,
+        motion_name: r.motion_name,
+        days: 0,
+        last_date: r.date,
+        peak_kg: 0,
+        pre_max: 0,
+        month_best: null,
+      };
+      byMotion.set(r.motion_name, cur);
+    }
+    cur.days += 1;
+    if (r.motion_id < cur.motion_id) cur.motion_id = r.motion_id;
+    if (r.date > cur.last_date) cur.last_date = r.date;
+    if (kg > cur.peak_kg) cur.peak_kg = kg;
+
+    if (r.date < monthStart) {
+      if (kg > cur.pre_max) cur.pre_max = kg;
+    } else {
+      if (
+        !cur.month_best ||
+        kg > cur.month_best.day_max ||
+        (kg === cur.month_best.day_max && r.date > cur.month_best.date)
+      ) {
+        cur.month_best = { day_max: kg, date: r.date };
+      }
+    }
+  }
+
+  const newPRs = [...byMotion.values()]
+    .filter((m) => m.month_best && m.month_best.day_max > m.pre_max)
+    .map((m) => {
+      const prKg = m.month_best!.day_max;
+      return {
+        motion_id: m.motion_id,
+        motion_name: m.motion_name,
+        date: m.month_best!.date,
+        pr_kg: prKg,
+        previous_max_kg: m.pre_max || null,
+        delta_kg: m.pre_max ? Math.round((prKg - m.pre_max) * 10) / 10 : null,
+      };
     })
-    .slice(0, 5)
-    .map((r) => ({
-      motion_id: r.motion_id,
-      motion_name: r.motion_name,
-      date: r.date,
-      pr_kg: r.day_max,
-      previous_max_kg: r.previous_max || null,
-      delta_kg: r.previous_max ? Math.round((r.day_max - r.previous_max) * 10) / 10 : null,
-    }));
+    .sort((a, b) => b.pr_kg - a.pr_kg || b.date.localeCompare(a.date))
+    .slice(0, 5);
 
-  const chaseCandidates = (peakRows.results || [])
-    .map((r) => {
-      const peak = Number(r.peak_kg);
+  const chaseCandidates = [...byMotion.values()]
+    .filter((m) => m.days >= 3 && m.peak_kg >= 20)
+    .map((m) => {
+      const peak = m.peak_kg;
       const nextMilestone = Math.ceil((peak + 0.01) / 5) * 5;
       const gap = Math.round((nextMilestone - peak) * 10) / 10;
       return {
-        motion_id: r.motion_id,
-        motion_name: r.motion_name,
+        motion_id: m.motion_id,
+        motion_name: m.motion_name,
         peak_kg: peak,
         next_milestone_kg: nextMilestone,
         gap_kg: gap,
-        days: r.days,
-        last_date: r.last_date,
+        days: m.days,
+        last_date: m.last_date,
       };
     })
     .filter((x) => x.gap_kg >= 0.5 && x.gap_kg <= 5)
-    .sort((a, b) => a.gap_kg - b.gap_kg)
+    .sort((a, b) => a.gap_kg - b.gap_kg || b.peak_kg - a.peak_kg)
     .slice(0, 5);
 
-  return json({
+  return {
     new_prs: newPRs,
     new_pr_count: newPRs.length,
     chase_list: chaseCandidates,
     month_start: monthStart,
+  };
+}
+
+export async function ccPRs(env: { DB: Env["DB"] }, userId: string): Promise<Response> {
+  const monthStart = monthStartBjt();
+
+  const rows = await env.DB.prepare(
+    `SELECT e.name AS motion_name,
+            MIN(a.motion_id) AS motion_id,
+            a.date,
+            MAX(a.rm_kg) AS day_max
+     FROM action_sets a
+     JOIN exercises e ON e.motion_id = a.motion_id
+     WHERE a.user_id=? AND a.rm_kg > 0 AND e.name IS NOT NULL AND e.name != ''
+     GROUP BY e.name, a.date`,
+  ).bind(userId).all<PRDayRow>();
+
+  return json(computePRsAndChase(rows.results || [], monthStart));
+}
+
+export async function ccMuscles(env: { DB: Env["DB"] }, userId: string): Promise<Response> {
+  const today = todayBjt();
+  const weekStart = dateOffsetBjt(-6);
+  const recentStart = dateOffsetBjt(-30);
+
+  const [weekActionRows, weekBodyLoadRows, histActionRows, histBodyLoadRows, recentExerciseRows] =
+    await Promise.all([
+      env.DB.prepare(
+        `SELECT e.primary_muscles, e.secondary_muscles, COUNT(*) AS n
+         FROM action_motions am
+         JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
+         JOIN exercises e ON e.motion_id=am.motion_id
+         WHERE am.user_id=? AND s.date >= ? AND s.date <= ?
+           AND ((e.primary_muscles IS NOT NULL AND e.primary_muscles != '[]')
+             OR (e.secondary_muscles IS NOT NULL AND e.secondary_muscles != '[]'))
+         GROUP BY e.primary_muscles, e.secondary_muscles`,
+      ).bind(userId, weekStart, today).all<{ primary_muscles: string | null; secondary_muscles: string | null; n: number }>(),
+      env.DB.prepare(
+        `SELECT bl.body_part, bl.level, COUNT(*) AS n
+         FROM session_body_load bl
+         JOIN sessions s ON s.user_id=bl.user_id AND s.training_id=bl.training_id
+         WHERE bl.user_id=? AND s.date >= ? AND s.date <= ?
+         GROUP BY bl.body_part, bl.level`,
+      ).bind(userId, weekStart, today).all<{ body_part: string; level: string; n: number }>(),
+      env.DB.prepare(
+        `SELECT e.primary_muscles, MAX(s.date) AS last_date
+         FROM action_motions am
+         JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
+         JOIN exercises e ON e.motion_id=am.motion_id
+         WHERE am.user_id=? AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
+         GROUP BY e.primary_muscles`,
+      ).bind(userId).all<{ primary_muscles: string | null; last_date: string }>(),
+      env.DB.prepare(
+        `SELECT bl.body_part, MAX(s.date) AS last_date
+         FROM session_body_load bl
+         JOIN sessions s ON s.user_id=bl.user_id AND s.training_id=bl.training_id
+         WHERE bl.user_id=? AND bl.level IN ('high','mid')
+         GROUP BY bl.body_part`,
+      ).bind(userId).all<{ body_part: string; last_date: string }>(),
+      env.DB.prepare(
+        `SELECT e.name AS motion_name, e.primary_muscles, MAX(s.date) AS last_date
+         FROM action_motions am
+         JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
+         JOIN exercises e ON e.motion_id=am.motion_id
+         WHERE am.user_id=? AND s.date >= ?
+           AND e.name IS NOT NULL AND e.name != ''
+           AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '' AND e.primary_muscles != '[]'
+         GROUP BY e.name, e.primary_muscles
+         ORDER BY last_date DESC`,
+      ).bind(userId, recentStart).all<{ motion_name: string; primary_muscles: string | null; last_date: string }>(),
+    ]);
+
+  const muscles = aggregateMuscle3DStates({
+    today,
+    weekActionRows: weekActionRows.results || [],
+    weekBodyLoadRows: weekBodyLoadRows.results || [],
+    histActionRows: histActionRows.results || [],
+    histBodyLoadRows: histBodyLoadRows.results || [],
+    recentExerciseRows: recentExerciseRows.results || [],
   });
+
+  return json({ today, week_start: weekStart, muscles });
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import type { SessionSummary } from "../types";
@@ -194,6 +195,8 @@ function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }
         </div>
         {msg && <div className={msg.startsWith("已") ? "ok" : "err"} style={{ marginTop: 10 }}>{msg}</div>}
       </div>
+
+      <DebriefCard trainingId={s.training_id} autoLoad={false} compact />
 
       {d?.modules?.map((m: any) => (
         <div key={m.id} className="plan-module">

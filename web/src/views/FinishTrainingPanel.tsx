@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 import type { WorkoutPlanDetail } from "../types";
 
@@ -32,6 +33,7 @@ export function FinishTrainingPanel({
   onCancel: () => void;
   onDone: () => void;
 }) {
+  const [savedTrainingId, setSavedTrainingId] = useState<number | null>(null);
   const initialModules: RecordModule[] = (plan.modules || []).map((m) => ({
     name: m.name,
     items: (m.items || []).map((it) => {
@@ -152,14 +154,32 @@ export function FinishTrainingPanel({
         method: "POST",
         body: JSON.stringify(payload),
       });
-      alert(`✅ 已记录本次训练\ntraining_id: ${r.training_id}`);
-      onDone();
+      setSavedTrainingId(r.training_id);
     } catch (e: any) {
       setError(e?.data?.message || e?.data?.error || e?.message || "保存失败");
     } finally {
       setSaving(false);
     }
   };
+
+  if (savedTrainingId !== null) {
+    return (
+      <div>
+        <div className="hero" style={{ padding: "20px 18px 16px" }}>
+          <div className="lab">WORKOUT COMPLETE · 训练已记录</div>
+          <h2 style={{ margin: "6px 0 4px", fontSize: 20 }}>✅ {plan.name}</h2>
+          <p style={{ margin: 0, fontSize: 12, color: "var(--text-3)" }}>已写入训练日志，正在为你生成练后复盘…</p>
+        </div>
+        <DebriefCard trainingId={savedTrainingId} autoLoad />
+        <div className="cta-bar">
+          <button className="btn-p" onClick={onDone}>
+            <Icon name="check" size={16} />
+            完成并返回
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>

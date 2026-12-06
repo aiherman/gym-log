@@ -27,8 +27,10 @@ const STAGES = [
 
 const ENERGY_TXT = ["", "很疲惫", "偏低", "还行", "充沛", "满电"];
 
-export default function AIPlanView() {
-  const [parts, setParts] = useState<string[]>(["背"]);
+export default function AIPlanView({ initialPart }: { initialPart?: string }) {
+  const [parts, setParts] = useState<string[]>(
+    initialPart && PARTS.includes(initialPart) ? [initialPart] : ["背"],
+  );
   const [duration, setDuration] = useState(60);
   const [energy, setEnergy] = useState(3);
   const [stage, setStage] = useState<string>("P3");
@@ -42,6 +44,12 @@ export default function AIPlanView() {
   const [candidates, setCandidates] = useState<CandidateItem[] | null>(null);
   const [plan, setPlan] = useState<WorkoutPlanDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialPart && PARTS.includes(initialPart)) {
+      setParts([initialPart]);
+    }
+  }, [initialPart]);
 
   useEffect(() => {
     if (!error) return;

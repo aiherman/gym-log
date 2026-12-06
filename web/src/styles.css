@@ -1371,3 +1371,495 @@ a { color: var(--accent); text-decoration: none; }
   border: 1px solid rgba(205,255,87,.15);
 }
 
+
+/* ==================== 战况室 SVG 肌群人体图 (BodyMap) ==================== */
+.bm-view-tabs {
+  display: inline-flex;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+.bm-view-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.bm-view-tab.active {
+  background: var(--accent);
+  color: #0b0d10;
+}
+
+.bm-card {
+  background: var(--card, rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+.bm-modes {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.bm-mode-btn {
+  flex: 1;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 6px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.bm-mode-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(205, 255, 87, 0.1);
+}
+.bm-hint {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-bottom: 12px;
+}
+.bm-svg-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  align-items: center;
+}
+.bm-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.bm-fig-lab {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+  margin-bottom: 4px;
+}
+.bm-svg {
+  width: 100%;
+  max-width: 155px;
+  height: auto;
+}
+.bm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  margin-top: 10px;
+}
+.bm-chip {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.bm-chip.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(205, 255, 87, 0.12);
+}
+.bm-detail {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bm-detail-name {
+  font-weight: 700;
+  color: var(--text);
+}
+.bm-detail-sep {
+  color: var(--text-3);
+}
+
+/* ==================== 估算 1RM 曲线 (OneRMChart) ==================== */
+.rm-card {
+  background: var(--card, rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 20px;
+}
+.rm-picker {
+  margin-bottom: 12px;
+}
+.rm-select {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+}
+.rm-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.rm-kpi-l {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.rm-kpi-v {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 2px;
+}
+.rm-kpi-v em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  margin-left: 2px;
+}
+.rm-kpi-v.up {
+  color: var(--accent);
+}
+.rm-kpi-v.down {
+  color: #ff6060;
+}
+.rm-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.rm-footer {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ==================== AI 练后复盘 (DebriefCard) ==================== */
+.db-card {
+  background: var(--card, rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(205, 255, 87, 0.22);
+  border-radius: 16px;
+  padding: 14px;
+  margin: 14px 0;
+}
+.db-card.compact {
+  margin: 12px 0;
+  padding: 12px;
+}
+.db-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.db-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.03em;
+}
+.db-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.db-btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  width: auto;
+}
+.db-refresh {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+.db-refresh:hover {
+  color: var(--text);
+}
+.db-loading {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.db-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.db-metrics b {
+  color: var(--text);
+}
+.db-comment {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.db-comment p {
+  margin: 0 0 6px;
+}
+.db-comment p:last-child {
+  margin-bottom: 0;
+}
+.db-actions {
+  margin-top: 12px;
+}
+.db-copy-btn {
+  height: 40px;
+  font-size: 13px;
+  width: 100%;
+}
+
+/* ==================== 3D 解剖肌肉视图 (BodyMap3D) ==================== */
+.bm3d-stage {
+  position: relative;
+  height: 410px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 42%, rgba(205, 255, 87, 0.08), rgba(10, 10, 12, 0.92) 72%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.bm3d-canvas-host {
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.bm3d-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(10, 10, 12, 0.72);
+  backdrop-filter: blur(4px);
+  font-size: 12px;
+  color: var(--text-2);
+  pointer-events: none;
+}
+.bm3d-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(205, 255, 87, 0.25);
+  border-top-color: var(--accent);
+  animation: bm3dSpin 0.8s linear infinite;
+}
+@keyframes bm3dSpin {
+  to { transform: rotate(360deg); }
+}
+.bm3d-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(10, 10, 12, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(6px);
+  font-size: 11px;
+  color: var(--text);
+  pointer-events: none;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bm3d-toolbar {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 12, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(8px);
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+}
+.bm3d-tool-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bm3d-tool-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+.bm3d-tool-btn.active {
+  background: var(--accent);
+  color: #0b0d10;
+}
+.bm3d-detail {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.bm3d-detail.idle {
+  text-align: center;
+}
+.bm3d-idle-tip {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.bm3d-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.bm3d-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bm3d-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.bm3d-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bm3d-detail-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.bm3d-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(205, 255, 87, 0.14);
+  color: var(--accent);
+}
+.bm3d-tag.partial {
+  background: rgba(245, 166, 35, 0.15);
+  color: #f5a623;
+}
+.bm3d-clear-btn {
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.bm3d-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.bm3d-stats {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bm3d-stats b {
+  color: var(--text);
+}
+.bm3d-ex-row {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bm3d-ex-chip {
+  font-size: 11px;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 3px 8px;
+  border-radius: 8px;
+}
+.bm3d-cta {
+  margin-top: 10px;
+  height: 38px;
+  font-size: 13px;
+}
+.bm3d-fallback {
+  text-align: center;
+  padding: 24px 12px;
+}
+.bm3d-fallback-btn {
+  margin-top: 12px;
+  height: 36px;
+  padding: 0 16px;
+  font-size: 12px;
+  width: auto;
+}
+.bm3d-attrib {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--text-3);
+}

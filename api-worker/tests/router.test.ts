@@ -119,6 +119,15 @@ test("Router enforces user and admin authentication and sanitizes 500 errors", a
     const body = (await boomResp.json()) as { error: string; message: string };
     assert.equal(body.error, "server_error");
     assert.ok(!body.message.includes("sensitive SQL failure"));
+
+    router.get("/api/d1-limit", () => {
+      throw new Error("D1_ERROR: exceeded D1's free tier daily row read limit [code: 7500]");
+    }, "none");
+    const quotaResp = await router.handle(new Request("https://api.example.com/api/d1-limit"), userEnv, fakeCtx);
+    assert.equal(quotaResp.status, 503);
+    const quotaBody = (await quotaResp.json()) as { error: string; message: string };
+    assert.equal(quotaBody.error, "d1_quota_exceeded");
+    assert.ok(quotaBody.message.includes("08:00"));
   } finally {
     console.error = origErr;
   }

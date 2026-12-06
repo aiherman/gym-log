@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { OneRMChart } from "../components/OneRMChart";
 
 interface MonthlyStat {
   month: string;
@@ -63,6 +64,7 @@ export default function StatsPane() {
   const [hot, setHot] = useState<{ upper: HotMotionItem[]; lower: HotMotionItem[] }>({ upper: [], lower: [] });
   const [classes, setClasses] = useState<TopClassItem[]>([]);
   const [trainers, setTrainers] = useState<TopTrainerItem[]>([]);
+  const [selected1RMId, setSelected1RMId] = useState<number | null>(null);
 
   useEffect(() => {
     api<{ items: MonthlyStat[] }>("/api/stats/monthly").then((d) => setMonthly(d.items || [])).catch(() => {});
@@ -163,10 +165,14 @@ export default function StatsPane() {
         </div>
       ))}
 
+      <div className="slabel">估算 1RM 曲线 ESTIMATED 1RM</div>
+      <div className="growth-sub">Epley 公式估算单次最大重量（实线）· 实际最大负重（虚线）</div>
+      <OneRMChart selectedMotionId={selected1RMId} onSelectMotion={setSelected1RMId} />
+
       {(growth.upper.length > 0 || growth.lower.length > 0) && (
         <>
           <div className="slabel">力量增长 STRENGTH GROWTH</div>
-          <div className="growth-sub">同动作历史首次 → 峰值对比</div>
+          <div className="growth-sub">同动作历史首次 → 峰值对比 · 点击查看 1RM 曲线</div>
           {(["upper", "lower"] as const).map((zone) => {
             const list = growth[zone];
             if (list.length === 0) return null;
@@ -178,7 +184,12 @@ export default function StatsPane() {
                   {zone === "upper" ? "上肢 UPPER BODY" : "下肢 LOWER BODY"}
                 </div>
                 {list.map((g) => (
-                  <div key={g.motion_id} className="growth-row">
+                  <div
+                    key={g.motion_id}
+                    className="growth-row"
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setSelected1RMId(g.motion_id)}
+                  >
                     <div className="growth-head">
                       <span className="growth-name">{g.motion_name}</span>
                       <span className="growth-delta num">+{g.delta_kg}<em>kg</em></span>

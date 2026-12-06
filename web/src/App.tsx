@@ -107,6 +107,7 @@ export default function App() {
     return (NAV.some((n) => n.key === first) ? first : "home") as Tab;
   })();
   const dataPane = route.startsWith("data/") ? route.slice(5) : "stats";
+  const aiPart = route.startsWith("ai/") ? decodeURIComponent(route.slice(3)) : undefined;
 
   const switchTo = (t: Tab) => { location.hash = t; };
 
@@ -147,7 +148,7 @@ export default function App() {
         <main className="main">
           <div className="page" key={tabKey + dataPane}>
             {tabKey === "home" && <CommandCenter />}
-            {tabKey === "ai" && <AIPlanView />}
+            {tabKey === "ai" && <AIPlanView initialPart={aiPart} />}
             {tabKey === "plans" && <PlansView />}
             {tabKey === "lib" && <ExercisesView />}
             {tabKey === "data" && <DataView pane={dataPane} onSwitchPane={(p) => (location.hash = `data/${p}`)} />}

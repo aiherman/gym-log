@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { api, CurrentUser } from "../api";
+import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 
 interface Props {
@@ -28,6 +29,7 @@ export default function SmcBindView({ user, onBound, onLogout, embedded }: Props
   const [phaseLabel, setPhaseLabel] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [latestSyncedId, setLatestSyncedId] = useState<number | null>(null);
   const cancelRef = useRef(false);
 
   const reload = async () => {
@@ -73,7 +75,16 @@ export default function SmcBindView({ user, onBound, onLogout, embedded }: Props
           if (r.done) {
             done = true;
             if (r.status === "success" || r.progress) {
-              setMsg(`同步完成 · 新增 ${r.progress?.new_sessions ?? 0} · 更新 ${r.progress?.updated_sessions ?? 0}`);
+              const newCnt = r.progress?.new_sessions ?? 0;
+              const updCnt = r.progress?.updated_sessions ?? 0;
+              setMsg(`同步完成 · 新增 ${newCnt} · 更新 ${updCnt}`);
+              if (newCnt > 0 || updCnt > 0) {
+                api<{ items: { training_id: number }[] }>("/api/sessions?limit=1")
+                  .then((res) => {
+                    if (res.items?.[0]?.training_id) setLatestSyncedId(res.items[0].training_id);
+                  })
+                  .catch(() => {});
+              }
             } else setError(`失败: ${r.error || "unknown"}`);
           }
         } catch (e: any) {
@@ -184,6 +195,7 @@ export default function SmcBindView({ user, onBound, onLogout, embedded }: Props
       )}
       {error && <div className="err">{error}</div>}
       {msg && <div className="ok">{msg}</div>}
+      {latestSyncedId !== null && <DebriefCard trainingId={latestSyncedId} autoLoad />}
     </>
   );
 

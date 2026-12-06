@@ -3,7 +3,7 @@
  */
 import type { Env } from "../env";
 import { inflateExercise } from "../lib/domain";
-import { errorJson, json, parseIntSafe, parseList, safeJson } from "../lib/http";
+import { errorJson, json, parseIntSafe, parseList } from "../lib/http";
 import type { RouteContext, Router } from "../lib/router";
 
 export function registerExerciseRoutes(router: Router) {
@@ -81,23 +81,42 @@ async function listExercises({ env, url }: RouteContext): Promise<Response> {
 
 async function exerciseDetail({ env, targetUserId, params }: RouteContext): Promise<Response> {
   const motionId = Number(params[0]);
+  const userId = targetUserId!;
   const ex = await env.DB.prepare("SELECT * FROM exercises WHERE motion_id=?")
     .bind(motionId).first<Record<string, unknown>>();
   if (!ex) return errorJson("not_found", 404);
 
-  const history = await env.DB.prepare(
-    `SELECT am.date, am.max_rm_kg, am.max_reps, am.first_set_interval,
-            s.plan_title, s.training_type_label, s.trainer,
-            (SELECT json_group_array(json_object('rm_kg',rm_kg,'times',times,'second',second,'interval_raw',interval_raw,'required',required))
-             FROM action_sets WHERE action_motion_id=am.id ORDER BY data_order) AS sets_json
-     FROM action_motions am JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
-     WHERE am.user_id=? AND am.motion_id=?
-     ORDER BY am.date DESC LIMIT 200`,
-  ).bind(targetUserId!, motionId).all<any>();
+  const [history, setsRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT am.id, am.date, am.max_rm_kg, am.max_reps, am.first_set_interval,
+              s.plan_title, s.training_type_label, s.trainer
+       FROM action_motions am JOIN sessions s ON s.user_id=am.user_id AND s.training_id=am.training_id
+       WHERE am.user_id=? AND am.motion_id=?
+       ORDER BY am.date DESC LIMIT 200`,
+    ).bind(userId, motionId).all<any>(),
+    env.DB.prepare(
+      `SELECT action_motion_id, rm_kg, times, second, interval_raw, required
+       FROM action_sets
+       WHERE user_id=? AND motion_id=?
+       ORDER BY action_motion_id, data_order`,
+    ).bind(userId, motionId).all<any>(),
+  ]);
+
+  const setsByAM = new Map<number, any[]>();
+  for (const row of setsRes.results || []) {
+    if (!setsByAM.has(row.action_motion_id)) setsByAM.set(row.action_motion_id, []);
+    setsByAM.get(row.action_motion_id)!.push({
+      rm_kg: row.rm_kg,
+      times: row.times,
+      second: row.second,
+      interval_raw: row.interval_raw,
+      required: row.required,
+    });
+  }
 
   return json({
     exercise: inflateExercise(ex),
-    history: (history.results || []).map((h) => ({ ...h, sets: safeJson(h.sets_json) })),
+    history: (history.results || []).map(({ id, ...h }) => ({ ...h, sets: setsByAM.get(id) || [] })),
   });
 }
 

@@ -16,7 +16,7 @@ import {
 
 const SMC_BASE = "https://ai-cli.supermonkey.com.cn";
 const SMC_UA = "gymlog/1.0";
-const LLM_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const LLM_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
 
 function resolveImgProxyBase(env: Env): string {
   const raw = (env.IMG_PROXY_BASE || "").trim();
