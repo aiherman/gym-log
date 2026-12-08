@@ -5,9 +5,11 @@ import type { D1Database, ExecutionContext } from "../env";
 import { getCachedAnalytics, setCachedAnalytics } from "../lib/analytics-cache";
 import { calcStreak, dateOffsetBjt, monthStartBjt, todayBjt } from "../lib/date";
 import { ALL_PART_KEYS, PART_LABEL, PartKey, bodyPartToKey, parseJsonArray } from "../lib/domain";
-import { json } from "../lib/http";
+import { json, safeJson } from "../lib/http";
 import { aggregateMuscle3DStates } from "../lib/muscle-3d";
 import type { Router } from "../lib/router";
+import { type VolumeSetRow, computeVolumePools } from "../lib/volume-engine";
+import { inflateRecoveryLog, normalizeTrainingProfile } from "./profile";
 
 export interface PRDayRow {
   motion_name: string;
@@ -123,22 +125,22 @@ function buildBriefingData(
   let statusText: string;
   if (daysSinceLast === null) {
     status = "fresh";
-    statusText = "开启你的第一次训练";
+    statusText = "建立循序渐进的周期节奏，高质量优先于盲目堆量";
   } else if (daysSinceLast === 0) {
     status = "ready";
-    statusText = "今天已训练 · 好好恢复";
+    statusText = "今天已训练 · 休息与恢复也是增肌的一部分";
   } else if (daysSinceLast <= 2) {
     status = "ready";
-    statusText = `距上次训练 ${daysSinceLast} 天 · 状态正好`;
+    statusText = `距上次训练 ${daysSinceLast} 天 · 恢复节奏正好`;
   } else if (daysSinceLast <= 5) {
     status = "should-train";
-    statusText = `已 ${daysSinceLast} 天没练 · 该动起来了`;
+    statusText = `已充分休整 ${daysSinceLast} 天 · 身体已充能，随时可以从容开练`;
   } else if (daysSinceLast <= 10) {
     status = "streak-risk";
-    statusText = `已 ${daysSinceLast} 天断档 · 状态在流失`;
+    statusText = `已休整 ${daysSinceLast} 天 · 休息与恢复也是长期训练的一部分，按自己的节奏重启即可`;
   } else {
     status = "broken";
-    statusText = `已 ${daysSinceLast} 天没练 · 从今天重新开始`;
+    statusText = `已休整 ${daysSinceLast} 天 · 放下压力，轻松开启新一轮高质量训练`;
   }
 
   const partDaysSince = Object.fromEntries(
@@ -387,6 +389,49 @@ function recentExerciseStmt(db: D1Database, userId: string, recentStart: string)
   ).bind(userId, recentStart);
 }
 
+function buildRecoverySummary7d(rawRows: Record<string, unknown>[], today: string) {
+  const logs = rawRows.map(inflateRecoveryLog);
+  const avg = (vals: (number | null)[]) => {
+    const valid = vals.filter((v): v is number => v !== null && Number.isFinite(v));
+    if (!valid.length) return null;
+    return Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10;
+  };
+  const avgSleepHours = avg(logs.map((l) => l.sleep_hours));
+  const avgSleepQuality = avg(logs.map((l) => l.sleep_quality));
+  const avgStress = avg(logs.map((l) => l.stress_level));
+  const avgFatigue = avg(logs.map((l) => l.fatigue_level));
+
+  const scoreParts: number[] = [];
+  if (avgSleepQuality !== null) scoreParts.push(avgSleepQuality);
+  if (avgStress !== null) scoreParts.push(6 - avgStress);
+  if (avgFatigue !== null) scoreParts.push(6 - avgFatigue);
+  const readinessScore = scoreParts.length > 0
+    ? Math.round((scoreParts.reduce((a, b) => a + b, 0) / scoreParts.length) * 20)
+    : null;
+
+  const recentJointAlerts: { joint: string; severity: string; note?: string }[] = [];
+  const seenJoint = new Set<string>();
+  for (const log of logs) {
+    for (const j of log.joint_discomfort) {
+      if (j.severity && j.severity !== "none" && !seenJoint.has(j.joint)) {
+        seenJoint.add(j.joint);
+        recentJointAlerts.push(j);
+      }
+    }
+  }
+
+  return {
+    days_logged: logs.length,
+    avg_sleep_hours: avgSleepHours,
+    avg_sleep_quality: avgSleepQuality,
+    avg_stress_level: avgStress,
+    avg_fatigue_level: avgFatigue,
+    readiness_score: readinessScore,
+    today_logged: logs.some((l) => l.date === today),
+    recent_joint_alerts: recentJointAlerts,
+  };
+}
+
 export async function ccOverview(
   env: { DB: D1Database },
   ctx: ExecutionContext,
@@ -404,14 +449,75 @@ export async function ccOverview(
   const monthStart = monthStartBjt();
   const recentStart = dateOffsetBjt(-30);
 
-  const res = await env.DB.batch<any>([
+  const legacyStmts = [
     ...briefingStmts(env.DB, userId, today, threeAgo),
     ...weeklyAggStmts(env.DB, userId, today, weekStartStr, lastWeekStartStr),
     weekBodyLoadStmt(env.DB, userId, weekStartStr, today),
     weekActionMusclesStmt(env.DB, userId, weekStartStr, today),
     prDayRowsStmt(env.DB, userId),
     recentExerciseStmt(env.DB, userId, recentStart),
-  ]);
+  ];
+
+  const extendedStmts = [
+    env.DB.prepare(
+      `SELECT id, name, split_label, train_days, rest_days, target_weekly_sets,
+              round_count, status, matrix_json, notes, created_at, updated_at
+       FROM training_cycles
+       WHERE user_id=? AND status='active'
+       ORDER BY updated_at DESC LIMIT 1`,
+    ).bind(userId),
+    env.DB.prepare(
+      `SELECT cd.id, cd.cycle_id, cd.day_index, cd.day_type, cd.title,
+              cd.priority_muscles_json, cd.estimated_duration_min, cd.workout_plan_id
+       FROM cycle_days cd
+       JOIN training_cycles tc ON tc.id = cd.cycle_id
+       WHERE tc.user_id=? AND tc.status='active'
+       ORDER BY cd.day_index ASC`,
+    ).bind(userId),
+    env.DB.prepare(
+      `SELECT act.id AS set_id, act.action_motion_id, am.training_id, act.date,
+              s.source, m.module_name, lg.group_name, lg.disabled AS load_group_disabled,
+              act.motion_id, e.name AS exercise_name, e.category, e.unilateral,
+              e.primary_muscles, e.secondary_muscles, e.indirect_weights_json,
+              act.data_order, act.required, act.alternate, act.set_type, act.rir, act.technique_tag,
+              act.rm_kg, act.times, act.second
+       FROM action_sets act
+       JOIN action_motions am ON am.id = act.action_motion_id
+       JOIN sessions s ON s.user_id = am.user_id AND s.training_id = am.training_id
+       LEFT JOIN modules m ON m.id = am.module_id
+       LEFT JOIN load_groups lg ON lg.id = am.load_group_id
+       LEFT JOIN exercises e ON e.motion_id = act.motion_id
+       WHERE act.user_id=? AND act.date >= ? AND act.date <= ?
+       ORDER BY act.date DESC, act.action_motion_id, act.data_order`,
+    ).bind(userId, weekStartStr, today),
+    env.DB.prepare(
+      `SELECT date, sleep_hours, sleep_quality, stress_level, fatigue_level,
+              bodyweight_kg, soreness_json, joint_discomfort_json, cardio_note, updated_at
+       FROM recovery_logs
+       WHERE user_id=? AND date >= ? AND date <= ?
+       ORDER BY date DESC`,
+    ).bind(userId, weekStartStr, today),
+    env.DB.prepare(
+      `SELECT basics_json, stage_json, schedule_json, muscle_priorities_json, updated_at
+       FROM user_training_profiles WHERE user_id=?`,
+    ).bind(userId),
+    env.DB.prepare(
+      `SELECT cycle_id, cycle_round, cycle_day_index
+       FROM sessions
+       WHERE user_id=? AND cycle_id IS NOT NULL AND date >= ?`,
+    ).bind(userId, recentStart),
+  ];
+
+  let res: any[];
+  let hasExtended = true;
+  try {
+    res = await env.DB.batch<any>([...legacyStmts, ...extendedStmts]);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!/no such (table|column)/i.test(msg)) throw e;
+    hasExtended = false;
+    res = await env.DB.batch<any>(legacyStmts);
+  }
 
   const partLastBLRows = res[3].results || [];
   const partLastAMRows = res[4].results || [];
@@ -444,11 +550,140 @@ export async function ccOverview(
     recentExerciseRows: res[10].results || [],
   });
 
+  let activeCycle: Record<string, unknown> | null = null;
+  let volumePools7d: Record<string, unknown> | null = null;
+  let recovery7d: Record<string, unknown> | null = null;
+
+  if (hasExtended) {
+    const activeRow = res[11]?.results?.[0];
+    const cycleDayRows = (res[12]?.results || []) as Record<string, unknown>[];
+    const weekSetRows = (res[13]?.results || []) as Record<string, unknown>[];
+    const recoveryRows = (res[14]?.results || []) as Record<string, unknown>[];
+    const profileRow = res[15]?.results?.[0] ?? null;
+    const cycleSessRows = (res[16]?.results || []) as Record<string, unknown>[];
+
+    const profile = normalizeTrainingProfile(profileRow);
+    const activeTargets = new Map<string, number>();
+
+    if (activeRow) {
+      const cycleId = Number(activeRow.id);
+      const currentRound = (Number(activeRow.round_count) || 0) + 1;
+      const doneIndices = new Set<number>(
+        cycleSessRows
+          .filter((sr) => Number(sr.cycle_id) === cycleId && Number(sr.cycle_round) === currentRound && sr.cycle_day_index != null)
+          .map((sr) => Number(sr.cycle_day_index)),
+      );
+      const days = cycleDayRows
+        .filter((cd) => Number(cd.cycle_id) === cycleId)
+        .map((cd) => ({
+          id: Number(cd.id),
+          cycle_id: cycleId,
+          day_index: Number(cd.day_index),
+          day_type: String(cd.day_type) as "train" | "rest",
+          title: String(cd.title),
+          priority_muscles: parseJsonArray(cd.priority_muscles_json),
+          estimated_duration_min: cd.estimated_duration_min != null ? Number(cd.estimated_duration_min) : null,
+          workout_plan_id: cd.workout_plan_id != null ? Number(cd.workout_plan_id) : null,
+          completed_in_current_round: doneIndices.has(Number(cd.day_index)),
+        }));
+      const trainDaysList = days.filter((d) => d.day_type !== "rest");
+      const nextDay = trainDaysList.find((d) => !d.completed_in_current_round) ?? trainDaysList[0] ?? days[0] ?? null;
+      const matrixParsed = activeRow.matrix_json ? safeJson<any>(activeRow.matrix_json) : null;
+      const musclePools = Array.isArray(matrixParsed?.muscle_pools) ? matrixParsed.muscle_pools : [];
+      for (const mp of musclePools) {
+        if (mp && typeof mp.muscle === "string" && Number.isFinite(Number(mp.weekly_direct_sets))) {
+          activeTargets.set(mp.muscle, Number(mp.weekly_direct_sets));
+        }
+      }
+
+      activeCycle = {
+        id: cycleId,
+        name: String(activeRow.name),
+        split_label: typeof activeRow.split_label === "string" ? activeRow.split_label : `${activeRow.train_days}练${activeRow.rest_days}休`,
+        train_days: Number(activeRow.train_days) || 0,
+        rest_days: Number(activeRow.rest_days) || 0,
+        target_weekly_sets: activeRow.target_weekly_sets != null ? Number(activeRow.target_weekly_sets) : null,
+        round_count: Number(activeRow.round_count) || 0,
+        status: String(activeRow.status),
+        muscle_pools: musclePools,
+        days,
+        completed_days_in_round: trainDaysList.filter((d) => d.completed_in_current_round).length,
+        next_day_index: nextDay?.day_index ?? null,
+        next_day: nextDay,
+      };
+    }
+
+    const mappedRows: VolumeSetRow[] = weekSetRows.map((r) => ({
+      set_id: r.set_id as number,
+      action_motion_id: r.action_motion_id as number,
+      training_id: r.training_id as number,
+      date: String(r.date || ""),
+      source: (r.source as string | null) ?? null,
+      module_name: (r.module_name as string | null) ?? null,
+      group_name: (r.group_name as string | null) ?? null,
+      load_group_disabled: r.load_group_disabled as number | null,
+      motion_id: r.motion_id as number | null,
+      exercise_name: (r.exercise_name as string | null) ?? null,
+      category: (r.category as string | null) ?? null,
+      unilateral: r.unilateral as number | null,
+      primary_muscles: r.primary_muscles as string | null,
+      secondary_muscles: r.secondary_muscles as string | null,
+      indirect_weights_json: (r.indirect_weights_json as string | null) ?? null,
+      data_order: r.data_order as number | null,
+      required: r.required as number | null,
+      alternate: r.alternate as number | null,
+      set_type: (r.set_type as string | null) ?? null,
+      rir: r.rir !== null && r.rir !== undefined ? Number(r.rir) : null,
+      technique_tag: (r.technique_tag as string | null) ?? null,
+      rm_kg: r.rm_kg !== null && r.rm_kg !== undefined ? Number(r.rm_kg) : null,
+      times: r.times !== null && r.times !== undefined ? Number(r.times) : null,
+      second: r.second !== null && r.second !== undefined ? Number(r.second) : null,
+    }));
+
+    const vol7d = computeVolumePools(mappedRows, { days: 7 });
+    const profMap = new Map(profile.muscle_priorities.map((m) => [m.muscle, m]));
+    const pools7d = vol7d.pools.map((p) => {
+      const pConf = profMap.get(p.muscle);
+      const targetWeekly = activeTargets.has(p.muscle)
+        ? activeTargets.get(p.muscle)!
+        : (pConf ? pConf.target_weekly_sets : null);
+      const lastDaysAgo = p.last_trained_date
+        ? Math.floor((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${p.last_trained_date}T00:00:00Z`)) / 86400_000)
+        : null;
+      return {
+        ...p,
+        effective_sets: p.effective_total_sets,
+        target_weekly_sets: targetWeekly,
+        explore_range: pConf?.explore_range ?? null,
+        priority: pConf?.priority ?? null,
+        last_trained_days_ago: lastDaysAgo,
+      };
+    });
+
+    volumePools7d = {
+      days: 7,
+      total_working_sets: vol7d.total_working_sets,
+      total_warmup_sets: vol7d.total_warmup_sets,
+      weekly_avg_working_sets: vol7d.weekly_avg_working_sets,
+      pools: pools7d,
+    };
+
+    (weekly.this_week as Record<string, unknown>).working_sets = vol7d.total_working_sets;
+    recovery7d = buildRecoverySummary7d(recoveryRows, today);
+  }
+
   const payload = {
     briefing,
     weekly,
     prs,
     muscles_3d: { today, week_start: weekStartStr, muscles: muscles3D },
+    ...(hasExtended
+      ? {
+          active_cycle: activeCycle,
+          volume_pools_7d: volumePools7d,
+          recovery_7d: recovery7d,
+        }
+      : {}),
   };
   ctx.waitUntil(setCachedAnalytics(env, userId, "cc_overview_v2", today, payload));
   return json(payload, 200, { "cache-control": "private, max-age=60" });

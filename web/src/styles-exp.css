@@ -1,0 +1,1165 @@
+/* ================================================================
+   Gym Log — Training Experience, Command Center & Visualizations
+   Cohesive dark/neon-lime visual tokens matching styles.css
+   ================================================================ */
+
+/* ---------- Shared Compact Pills & Badges ---------- */
+.exp-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.exp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.exp-pill.rir {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border-color: rgba(205, 255, 87, 0.32);
+}
+
+.exp-pill.muscle {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border-strong);
+}
+
+.exp-pill.bio {
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.09);
+  font-weight: 500;
+}
+
+.exp-pill.cost-low {
+  color: var(--accent);
+  background: rgba(205, 255, 87, 0.09);
+  border-color: rgba(205, 255, 87, 0.28);
+}
+
+.exp-pill.cost-medium {
+  color: #ff8c00;
+  background: rgba(255, 140, 0, 0.11);
+  border-color: rgba(255, 140, 0, 0.3);
+}
+
+.exp-pill.cost-high {
+  color: var(--danger);
+  background: rgba(255, 96, 96, 0.11);
+  border-color: rgba(255, 96, 96, 0.3);
+}
+
+.exp-pill.set-working {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border-color: rgba(205, 255, 87, 0.35);
+}
+
+.exp-pill.set-warmup {
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.exp-pill.set-dropset {
+  color: #ff8c00;
+  background: rgba(255, 140, 0, 0.12);
+  border-color: rgba(255, 140, 0, 0.35);
+}
+
+.exp-pill.set-superset {
+  color: #60c8ff;
+  background: rgba(96, 200, 255, 0.12);
+  border-color: rgba(96, 200, 255, 0.35);
+}
+
+.exp-pill.set-other {
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+/* ---------- PlanResultCard Alternatives Expandable ---------- */
+.exp-alt-wrap {
+  margin-top: 6px;
+}
+
+.exp-alt-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px dashed var(--border-strong);
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.exp-alt-toggle:hover {
+  color: var(--accent);
+  border-color: rgba(205, 255, 87, 0.4);
+}
+
+.exp-alt-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.exp-alt-chip {
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+/* ---------- PlanEditor Parameter Drawer ---------- */
+.exp-editor-params {
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-s);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exp-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 520px) {
+  .exp-editor-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.exp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exp-field label {
+  font-size: 10.5px;
+  color: var(--text-3);
+  letter-spacing: 0.06em;
+}
+
+.exp-mini-input {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  outline: none;
+}
+
+.exp-mini-input:focus {
+  border-color: var(--accent);
+}
+
+.exp-range-pair {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.exp-range-pair span {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.exp-editor-mini-on {
+  border-color: rgba(205, 255, 87, 0.45) !important;
+  color: var(--accent) !important;
+  background: var(--accent-dim) !important;
+}
+
+/* ---------- PlanRunner & FinishTrainingPanel ---------- */
+.exp-cycle-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  margin: 10px 0 8px;
+  border-radius: var(--r-s);
+  background: var(--accent-dim);
+  border: 1px solid rgba(205, 255, 87, 0.3);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.exp-cycle-banner b {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.exp-vol-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.exp-vol-kpi {
+  flex: 1;
+  min-width: 92px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-s);
+  padding: 8px 10px;
+}
+
+.exp-vol-kpi.primary {
+  border-color: rgba(205, 255, 87, 0.3);
+  background: rgba(205, 255, 87, 0.06);
+}
+
+.exp-vol-kpi .k {
+  font-size: 10.5px;
+  color: var(--text-3);
+  letter-spacing: 0.06em;
+}
+
+.exp-vol-kpi .v {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 2px;
+}
+
+.exp-vol-kpi.primary .v {
+  color: var(--accent);
+}
+
+.exp-warn-banner {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-s);
+  background: rgba(255, 140, 0, 0.1);
+  border: 1px solid rgba(255, 140, 0, 0.32);
+  color: #ffb347;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.exp-warn-banner b {
+  color: #ff8c00;
+}
+
+/* Enhanced set logging grid */
+.exp-set-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+
+.exp-sets-head,
+.exp-set-row {
+  display: grid;
+  grid-template-columns: 32px 34px minmax(52px, 1fr) minmax(46px, 0.9fr) 54px minmax(44px, 0.8fr) 22px;
+  gap: 5px;
+  align-items: center;
+}
+
+.exp-sets-head {
+  font-size: 10px;
+  color: var(--text-3);
+  letter-spacing: 0.05em;
+  margin-bottom: 4px;
+  padding: 0 2px;
+}
+
+.exp-set-row {
+  margin-bottom: 5px;
+}
+
+.exp-set-row.off {
+  opacity: 0.35;
+}
+
+.exp-set-row.warmup-row .record-input {
+  border-style: dashed;
+  color: var(--text-2);
+}
+
+.exp-type-btn {
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 6px;
+  font-family: var(--num);
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s, border-color 0.15s;
+}
+
+.exp-type-btn:active {
+  transform: scale(0.94);
+}
+
+.exp-type-btn.working {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border-color: rgba(205, 255, 87, 0.42);
+}
+
+.exp-type-btn.warmup {
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.exp-type-btn.dropset {
+  color: #ff8c00;
+  background: rgba(255, 140, 0, 0.14);
+  border-color: rgba(255, 140, 0, 0.4);
+}
+
+.exp-type-btn.superset {
+  color: #60c8ff;
+  background: rgba(96, 200, 255, 0.14);
+  border-color: rgba(96, 200, 255, 0.4);
+}
+
+.exp-rir-sel {
+  height: 28px;
+  width: 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-family: var(--num);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 0 3px;
+  text-align: center;
+  outline: none;
+  cursor: pointer;
+}
+
+.exp-rir-sel.has-val {
+  color: var(--accent);
+  border-color: rgba(205, 255, 87, 0.32);
+}
+
+.exp-rir-sel:disabled {
+  opacity: 0.4;
+}
+
+/* Progression hint & Double Progression banner */
+.exp-prog-wrap {
+  margin: -2px 0 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.exp-prog-last {
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 9px;
+  line-height: 1.45;
+}
+
+.exp-prog-last b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.exp-prog-ready {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--accent);
+  background: rgba(205, 255, 87, 0.1);
+  border: 1px solid rgba(205, 255, 87, 0.36);
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-weight: 500;
+}
+
+/* Post-workout feedback strip */
+.exp-feedback-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-m);
+  padding: 14px;
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.exp-fb-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.exp-fb-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.exp-fb-label span {
+  font-size: 11px;
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.exp-scale-btns {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.exp-scale-btn {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--num);
+  font-size: 13px;
+  font-weight: 600;
+  transition: 0.14s;
+}
+
+.exp-scale-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.exp-scale-btn.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+  font-weight: 700;
+}
+
+.exp-scale-btn.on-warn {
+  background: #ff8c00;
+  border-color: #ff8c00;
+  color: #000;
+  font-weight: 700;
+}
+
+.exp-scale-btn.on-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  font-weight: 700;
+}
+
+.exp-joint-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exp-joint-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  transition: 0.14s;
+}
+
+.exp-joint-chip.ok-on {
+  border-color: rgba(205, 255, 87, 0.5);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.exp-joint-chip.warn-on {
+  border-color: rgba(255, 140, 0, 0.55);
+  background: rgba(255, 140, 0, 0.14);
+  color: #ff8c00;
+}
+
+.exp-joint-chip.bad-on {
+  border-color: rgba(255, 96, 96, 0.6);
+  background: rgba(255, 96, 96, 0.16);
+  color: var(--danger);
+}
+
+/* ---------- CommandCenter De-anxietized Hero & Recovery ---------- */
+.exp-hero-rest {
+  background: linear-gradient(180deg, rgba(96, 200, 255, 0.08), rgba(18, 18, 22, 0)) var(--surface) !important;
+  border-color: rgba(96, 200, 255, 0.25) !important;
+}
+
+.exp-hero-rest::before {
+  background: linear-gradient(90deg, transparent, #60c8ff, transparent) !important;
+}
+
+.exp-cycle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.exp-cycle-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid rgba(205, 255, 87, 0.32);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.exp-cycle-tag.rest {
+  color: #60c8ff;
+  background: rgba(96, 200, 255, 0.12);
+  border-color: rgba(96, 200, 255, 0.34);
+}
+
+.exp-recovery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 12px 0 14px;
+  border-radius: var(--r-m);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+
+.exp-recovery-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.exp-recovery-metrics b {
+  color: var(--text);
+  font-family: var(--num);
+}
+
+.exp-checkin-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  margin: -10px 0 20px;
+  border-radius: var(--r-m);
+  background: linear-gradient(90deg, rgba(205, 255, 87, 0.1), rgba(205, 255, 87, 0.03));
+  border: 1px solid rgba(205, 255, 87, 0.32);
+  transition: 0.15s;
+}
+
+.exp-checkin-cta:hover {
+  border-color: var(--accent);
+  background: rgba(205, 255, 87, 0.13);
+}
+
+.exp-checkin-cta-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.exp-checkin-cta-sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+  margin-top: 2px;
+}
+
+.exp-checkin-done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  margin: -10px 0 20px;
+  border-radius: var(--r-s);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.exp-checkin-done:hover {
+  border-color: var(--border-strong);
+}
+
+.exp-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exp-hero-actions .btn-p {
+  flex: 1;
+  min-width: 160px;
+  height: 46px;
+  font-size: 14px;
+}
+
+.exp-hero-actions .btn-g {
+  height: 46px;
+  font-size: 13px;
+  padding: 0 14px;
+}
+
+/* 16-Muscle Weekly Volume Pools Strip in CommandCenter */
+.exp-pool-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-m);
+  padding: 14px;
+  margin-top: 14px;
+}
+
+.exp-pool-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.exp-pool-head b {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.exp-pool-head span {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.exp-pool-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  margin-bottom: 10px;
+}
+
+.exp-pool-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+
+.exp-pool-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px 14px;
+}
+
+@media (min-width: 520px) {
+  .exp-pool-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.exp-pool-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exp-pool-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.exp-pool-name {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.exp-pool-val {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.exp-pool-val b {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.exp-pool-val b.hit {
+  color: var(--accent);
+}
+
+.exp-pool-val b.over {
+  color: #ff8c00;
+}
+
+.exp-pool-track {
+  position: relative;
+  height: 7px;
+  background: var(--surface-2);
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+}
+
+.exp-pool-direct {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.exp-pool-direct.over {
+  background: #ff8c00;
+}
+
+.exp-pool-indirect {
+  height: 100%;
+  background: rgba(205, 255, 87, 0.35);
+  transition: width 0.3s ease;
+}
+
+.exp-pool-target-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+
+/* ---------- StatsPane Scientific Visualizations ---------- */
+.exp-viz-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-m);
+  padding: 14px;
+  margin-bottom: 18px;
+}
+
+.exp-viz-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.exp-viz-badge {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: #ff8c00;
+  background: rgba(255, 140, 0, 0.12);
+  border: 1px solid rgba(255, 140, 0, 0.32);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+/* 16-muscle × 28-day Heatmap */
+.exp-hm-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.exp-hm-table {
+  min-width: 520px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.exp-hm-header,
+.exp-hm-row {
+  display: grid;
+  grid-template-columns: 76px repeat(28, minmax(12px, 1fr)) 46px;
+  gap: 2px;
+  align-items: center;
+}
+
+.exp-hm-header {
+  font-size: 9.5px;
+  color: var(--text-3);
+  margin-bottom: 3px;
+}
+
+.exp-hm-day-lab {
+  text-align: center;
+  font-family: var(--num);
+  white-space: nowrap;
+}
+
+.exp-hm-muscle {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 4px;
+}
+
+.exp-hm-cell {
+  height: 15px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: transform 0.1s, border-color 0.1s;
+  padding: 0;
+}
+
+.exp-hm-cell.week-sep {
+  margin-left: 2px;
+}
+
+.exp-hm-cell:hover,
+.exp-hm-cell.sel {
+  border-color: #fff;
+  transform: scale(1.12);
+  z-index: 2;
+}
+
+.exp-hm-cell.lv1 {
+  background: rgba(205, 255, 87, 0.25);
+}
+
+.exp-hm-cell.lv2 {
+  background: rgba(205, 255, 87, 0.55);
+}
+
+.exp-hm-cell.lv3 {
+  background: var(--accent);
+}
+
+.exp-hm-cell.lv4 {
+  background: #ff8c00;
+}
+
+.exp-hm-freq {
+  font-size: 10.5px;
+  color: var(--text-3);
+  text-align: right;
+  padding-left: 4px;
+}
+
+.exp-hm-freq b {
+  color: var(--text);
+}
+
+.exp-hm-footer {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.exp-hm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.exp-hm-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.exp-cardio-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+/* Volume vs Net Benefit Conceptual Curve */
+.exp-curve-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.exp-curve-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.exp-curve-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.exp-curve-legend i {
+  display: inline-block;
+  width: 14px;
+  height: 2.5px;
+  border-radius: 2px;
+}
+
+.exp-curve-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.55;
+}
+
+/* Cycle Feedback & Capacity Adjustment Log Table */
+.exp-log-wrap {
+  overflow-x: auto;
+}
+
+.exp-log-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.exp-log-table th {
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.exp-log-table td {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  vertical-align: top;
+  line-height: 1.45;
+}
+
+.exp-log-table tr:last-child td {
+  border-bottom: none;
+}
+
+.exp-case-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.exp-case-A {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid rgba(205, 255, 87, 0.35);
+}
+
+.exp-case-B {
+  color: #60c8ff;
+  background: rgba(96, 200, 255, 0.13);
+  border: 1px solid rgba(96, 200, 255, 0.35);
+}
+
+.exp-case-C {
+  color: #ff8c00;
+  background: rgba(255, 140, 0, 0.13);
+  border: 1px solid rgba(255, 140, 0, 0.35);
+}
+
+.exp-case-D {
+  color: #c084fc;
+  background: rgba(192, 132, 252, 0.14);
+  border: 1px solid rgba(192, 132, 252, 0.36);
+}
+
+.exp-case-E {
+  color: var(--danger);
+  background: rgba(255, 96, 96, 0.14);
+  border: 1px solid rgba(255, 96, 96, 0.36);
+}
+
+/* ---------- Sessions History Fusion Set Classification ---------- */
+.exp-sess-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  padding: 9px 11px;
+  border-radius: var(--r-s);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.exp-sess-bar-hint {
+  width: 100%;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.exp-sess-set-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 3px 0;
+}
+
+.exp-sess-set-btn {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  transition: 0.14s;
+  cursor: pointer;
+}
+
+.exp-sess-set-btn.working {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border-color: rgba(205, 255, 87, 0.35);
+}
+
+.exp-sess-set-btn.warmup {
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.exp-sess-set-btn.dropset {
+  color: #ff8c00;
+  background: rgba(255, 140, 0, 0.12);
+  border-color: rgba(255, 140, 0, 0.35);
+}
+
+.exp-sess-set-btn.superset {
+  color: #60c8ff;
+  background: rgba(96, 200, 255, 0.12);
+  border-color: rgba(96, 200, 255, 0.35);
+}
+
+.exp-sess-set-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.exp-sess-motion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.exp-motion-batch-btn {
+  font-size: 10.5px;
+  color: var(--text-3);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+  transition: 0.14s;
+}
+
+.exp-motion-batch-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: rgba(205, 255, 87, 0.35);
+}
+
+.exp-motion-batch-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}

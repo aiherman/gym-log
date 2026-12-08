@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { CurrentUser, setAsUser, getAsUser } from "../api";
 import { invalidateCache } from "../cache";
 import { Icon } from "../components/Icon";
+import { TrainingProfileView } from "./TrainingProfile";
 
 interface Props {
   me: CurrentUser;
@@ -9,11 +11,21 @@ interface Props {
   onOpenAdmin: () => void;
 }
 
-/** 「我的」页 = 用户信息 + admin 视角切换 + 通用入口 + 登出 */
+/** 「我的」页 = 用户信息 + admin 视角切换 + 科学训练档案/恢复 + 通用入口 + 登出 */
 export default function MeView({ me, users, onLogout, onOpenAdmin }: Props) {
+  const [profileTab, setProfileTab] = useState<"profile" | "recovery" | null>(null);
   const currentAsUser = getAsUser();
   const isAdmin = me.role === "admin";
   const otherUsers = users.filter((u) => u.id !== me.id);
+
+  if (profileTab) {
+    return (
+      <TrainingProfileView
+        initialTab={profileTab}
+        onBack={() => setProfileTab(null)}
+      />
+    );
+  }
 
   const switchTo = (id: string | null) => {
     invalidateCache();
@@ -52,6 +64,20 @@ export default function MeView({ me, users, onLogout, onOpenAdmin }: Props) {
           </div>
         </>
       )}
+
+      <div className="slabel">科学训练 TRAINING</div>
+      <div className="me-card">
+        <button className="mrow" onClick={() => setProfileTab("profile")}>
+          <Icon name="set" /><span className="grow">训练档案与 16 肌群优先级</span>
+          <span className="hint">体征 · 容量目标</span>
+          <Icon name="chev" />
+        </button>
+        <button className="mrow" onClick={() => setProfileTab("recovery")}>
+          <Icon name="flame" /><span className="grow">每日恢复打卡</span>
+          <span className="hint">10秒 · 睡眠/关节</span>
+          <Icon name="chev" />
+        </button>
+      </div>
 
       {isAdmin && (
         <>

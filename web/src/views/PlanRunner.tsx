@@ -1,15 +1,28 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
-import type { WorkoutPlanDetail } from "../types";
+import "../styles-exp.css";
+import type { CycleContext, WorkoutPlanDetail } from "../types";
 import { FinishTrainingPanel } from "./FinishTrainingPanel";
 import { PlanEditor } from "./PlanEditor";
 import { PlanResultCard } from "./PlanResultCard";
 
-export function PlanRunner({ plan, onBack }: { plan: WorkoutPlanDetail; onBack: () => void }) {
+export function PlanRunner({
+  plan,
+  onBack,
+  cycleContext,
+}: {
+  plan: WorkoutPlanDetail;
+  onBack: () => void;
+  cycleContext?: CycleContext;
+}) {
   const [editing, setEditing] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [currentPlan, setCurrentPlan] = useState<WorkoutPlanDetail>(plan);
   const canEdit = Number(currentPlan.id) > 0;
+
+  useEffect(() => {
+    setCurrentPlan(plan);
+  }, [plan]);
 
   if (editing && canEdit) {
     return (
@@ -28,6 +41,7 @@ export function PlanRunner({ plan, onBack }: { plan: WorkoutPlanDetail; onBack: 
     return (
       <FinishTrainingPanel
         plan={currentPlan}
+        cycleContext={cycleContext}
         onCancel={() => setFinishing(false)}
         onDone={() => {
           setFinishing(false);
@@ -48,10 +62,34 @@ export function PlanRunner({ plan, onBack }: { plan: WorkoutPlanDetail; onBack: 
             <Icon name="edit" size={16} />编辑
           </button>
         )}
-        <div style={{ flex: 1, textAlign: "right", fontSize: 14, fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div
+          style={{
+            flex: 1,
+            textAlign: "right",
+            fontSize: 14,
+            fontWeight: 600,
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
           {currentPlan.favorite ? "★ " : ""}{currentPlan.name}
         </div>
       </div>
+
+      {cycleContext && (
+        <div className="exp-cycle-banner">
+          <span>
+            周期跟练 · <b className="num">第 {cycleContext.round} 轮 · D{cycleContext.dayIndex}</b>
+            {cycleContext.dayTitle ? ` · ${cycleContext.dayTitle}` : ""}
+          </span>
+          {cycleContext.cycleName && (
+            <span style={{ fontSize: 11, color: "var(--text-3)" }}>{cycleContext.cycleName}</span>
+          )}
+        </div>
+      )}
+
       <PlanResultCard plan={currentPlan} />
 
       <div className="cta-bar">
@@ -63,3 +101,4 @@ export function PlanRunner({ plan, onBack }: { plan: WorkoutPlanDetail; onBack: 
     </div>
   );
 }
+

@@ -7,8 +7,10 @@ import { Router } from "./lib/router";
 import { registerAdminRoutes } from "./routes/admin";
 import { registerAuthRoutes } from "./routes/auth";
 import { registerCommandCenterRoutes } from "./routes/command-center";
+import { registerCycleRoutes } from "./routes/cycles";
 import { registerExerciseRoutes } from "./routes/exercises";
 import { registerPlanRoutes } from "./routes/plans";
+import { registerProfileRoutes } from "./routes/profile";
 import { registerSelfTrainingRoutes } from "./routes/self-training";
 import { registerSessionRoutes } from "./routes/sessions";
 import { registerInviteRoutes, registerSettingsRoutes } from "./routes/settings";
@@ -28,11 +30,13 @@ export function buildRouter(): Router {
   registerSettingsRoutes(router);
   registerInviteRoutes(router);
   registerAdminRoutes(router);
+  registerProfileRoutes(router);
   registerExerciseRoutes(router);
   registerSessionRoutes(router);
   registerStatsRoutes(router);
   registerCommandCenterRoutes(router);
   registerPlanRoutes(router);
+  registerCycleRoutes(router);
   registerShareRoutes(router);
   registerSelfTrainingRoutes(router);
 

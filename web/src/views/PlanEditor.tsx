@@ -2,30 +2,50 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { cachedApi, getCached } from "../cache";
 import { Icon } from "../components/Icon";
+import "../styles-exp.css";
+import type { PlanItem, SetType } from "../types";
 
 const MODULE_NAMES = ["神经肌肉激活", "主要练习", "辅助练习", "训练恢复"];
 
-interface Item {
-  id: number;
-  name: string;
-  image: string | null;
-  primary_muscles?: string[];
-  equipment?: string[];
-  unilateral?: number;
-  unit?: string | null;
-  historical_max_kg?: number | null;
-  sets: number;
-  reps: number | null;
-  duration_s: number | null;
-  load_kg: number | null;
-  rest_s: number;
-  tempo: string | null;
-  cue: string;
+const SET_TYPE_OPTIONS: { value: "" | SetType; label: string }[] = [
+  { value: "", label: "默认" },
+  { value: "working", label: "正式 (N)" },
+  { value: "warmup", label: "热身 (W)" },
+  { value: "dropset", label: "递减 (D)" },
+  { value: "superset", label: "超级 (S)" },
+];
+
+const SET_TYPE_SHORT: Record<string, { label: string; cls: string }> = {
+  working: { label: "正式", cls: "set-working" },
+  warmup: { label: "热身", cls: "set-warmup" },
+  dropset: { label: "递减", cls: "set-dropset" },
+  superset: { label: "超级", cls: "set-superset" },
+  other: { label: "其他", cls: "set-other" },
+};
+
+function parseRepsRange(range: PlanItem["reps_range"]): [string, string] {
+  if (Array.isArray(range) && range.length >= 2) {
+    return [range[0] != null ? String(range[0]) : "", range[1] != null ? String(range[1]) : ""];
+  }
+  if (typeof range === "string" && range.trim()) {
+    const m = range.match(/(\d+)\s*[-–~]\s*(\d+)/);
+    if (m) return [m[1], m[2]];
+    const single = range.match(/(\d+)/);
+    if (single) return [single[1], single[1]];
+  }
+  return ["", ""];
+}
+
+function formatRangeBadge(range: PlanItem["reps_range"]): string | null {
+  const [lo, hi] = parseRepsRange(range);
+  if (!lo && !hi) return null;
+  if (lo && hi) return lo === hi ? `${lo}次` : `${lo}-${hi}次`;
+  return `${lo || hi}次`;
 }
 
 interface Module {
   name: string;
-  items: Item[];
+  items: PlanItem[];
 }
 
 interface Props {
@@ -64,6 +84,16 @@ export function PlanEditor({ plan, onCancel, onSaved }: Props) {
     }
   };
 
+  const updateItem = (mIdx: number, iIdx: number, patch: Partial<PlanItem>) => {
+    setModules((prev) => {
+      const next = [...prev];
+      const items = [...next[mIdx].items];
+      items[iIdx] = { ...items[iIdx], ...patch };
+      next[mIdx] = { ...next[mIdx], items };
+      return next;
+    });
+  };
+
   const removeItem = (mIdx: number, iIdx: number) => {
     setModules((prev) => {
       const next = [...prev];
@@ -94,7 +124,9 @@ export function PlanEditor({ plan, onCancel, onSaved }: Props) {
   };
   /** 批量加入动作（多选） */
   const addItems = (mIdx: number, exs: any[]) => {
-    const newItems: Item[] = exs.map((ex) => ({
+    const modName = modules[mIdx]?.name || "";
+    const isWarmupMod = /准备|激活|热身|恢复|放松|拉伸/.test(modName);
+    const newItems: PlanItem[] = exs.map((ex) => ({
       id: ex.id,
       name: ex.name,
       image: ex.image,
@@ -103,14 +135,17 @@ export function PlanEditor({ plan, onCancel, onSaved }: Props) {
       unilateral: ex.unilateral,
       unit: ex.unit,
       historical_max_kg: ex.max_load_kg,
-      // 计划期只用作占位默认值，实际训练时会覆盖
-      sets: 3,
+      sets: isWarmupMod ? 2 : 3,
       reps: ex.unit === "SECOND" ? null : 12,
       duration_s: ex.unit === "SECOND" ? 30 : null,
       load_kg: null,
-      rest_s: 60,
+      rest_s: isWarmupMod ? 45 : 90,
       tempo: null,
       cue: "",
+      set_type: isWarmupMod ? "warmup" : "working",
+      muscle_length_bias: ex.muscle_length_bias ?? undefined,
+      resistance_profile: ex.resistance_profile ?? undefined,
+      recovery_cost_tier: ex.recovery_cost_tier ?? undefined,
     }));
     setModules((prev) => {
       const next = [...prev];
@@ -122,6 +157,7 @@ export function PlanEditor({ plan, onCancel, onSaved }: Props) {
 
   // 已在编辑器里的动作 id 集合（避免重复添加）
   const usedIds = new Set(modules.flatMap((m) => m.items.map((it) => it.id)));
+  const moduleNames = modules.map((m) => m.name);
 
   return (
     <div>
@@ -144,8 +180,8 @@ export function PlanEditor({ plan, onCancel, onSaved }: Props) {
       {/* 使用提示 */}
       <div className="ai-reasoning" style={{ marginBottom: 16, fontSize: 12.5, lineHeight: 1.7 }}>
         <b>📋 编辑模式说明</b><br />
-        这里只负责<b>编排动作顺序</b>。<br />
-        每组的实际重量、次数、间歇会在 <b>「开始训练 → 完成训练」</b> 时记录，那时数据才落库。
+        可调整动作顺序、模块归属，并点 <b>「参数」</b> 配置目标组数、次数区间、RIR、组类型与替代动作。<br />
+        实际负重与每组完成数据会在 <b>「开始训练 → 完成训练」</b> 时落库。
       </div>
 
       {error && <div className="err" style={{ marginBottom: 10 }}>{error}</div>}
@@ -158,9 +194,11 @@ export function PlanEditor({ plan, onCancel, onSaved }: Props) {
           </h4>
           {m.items.map((it, iIdx) => (
             <ItemRow
-              key={`${mIdx}-${iIdx}-${it.id}`}
+              key={`${mIdx}-${iIdx}-${it.id ?? it.name}`}
               item={it}
               currentModuleIdx={mIdx}
+              moduleNames={moduleNames}
+              onUpdate={(patch) => updateItem(mIdx, iIdx, patch)}
               onRemove={() => removeItem(mIdx, iIdx)}
               onMoveUp={() => moveItem(mIdx, iIdx, -1)}
               onMoveDown={() => moveItem(mIdx, iIdx, +1)}
@@ -199,9 +237,22 @@ function ensureAllModules(mods: Module[]): Module[] {
 }
 
 // ============ ItemRow ============
-function ItemRow({ item, currentModuleIdx, onRemove, onMoveUp, onMoveDown, onMoveModule, canUp, canDown }: {
-  item: Item;
+function ItemRow({
+  item,
+  currentModuleIdx,
+  moduleNames,
+  onUpdate,
+  onRemove,
+  onMoveUp,
+  onMoveDown,
+  onMoveModule,
+  canUp,
+  canDown,
+}: {
+  item: PlanItem;
   currentModuleIdx: number;
+  moduleNames: string[];
+  onUpdate: (patch: Partial<PlanItem>) => void;
   onRemove: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
@@ -209,6 +260,53 @@ function ItemRow({ item, currentModuleIdx, onRemove, onMoveUp, onMoveDown, onMov
   canUp: boolean;
   canDown: boolean;
 }) {
+  const [openParams, setOpenParams] = useState(false);
+  const [loInit, hiInit] = parseRepsRange(item.reps_range);
+  const [loDraft, setLoDraft] = useState<string>(loInit);
+  const [hiDraft, setHiDraft] = useState<string>(hiInit);
+  const [altDraft, setAltDraft] = useState<string>(() => (item.alternatives || []).join("、"));
+
+  const rirVal = item.rir ?? item.target_rir ?? "";
+  const rangeBadge = formatRangeBadge(item.reps_range);
+  const setTypeMeta = item.set_type ? SET_TYPE_SHORT[item.set_type] : null;
+  const altList = Array.isArray(item.alternatives) ? item.alternatives.filter((s) => s.trim()) : [];
+
+  const handleRangeChange = (loStr: string, hiStr: string) => {
+    setLoDraft(loStr);
+    setHiDraft(hiStr);
+    const lo = parseInt(loStr, 10);
+    const hi = parseInt(hiStr, 10);
+    if (!Number.isFinite(lo) && !Number.isFinite(hi)) {
+      onUpdate({ reps_range: undefined });
+      return;
+    }
+    const safeLo = Number.isFinite(lo) ? Math.max(1, lo) : Math.max(1, hi);
+    const safeHi = Number.isFinite(hi) ? Math.max(1, hi) : safeLo;
+    onUpdate({ reps_range: [safeLo, safeHi] });
+  };
+
+  const normalizeRangeOnBlur = () => {
+    const lo = parseInt(loDraft, 10);
+    const hi = parseInt(hiDraft, 10);
+    if (!Number.isFinite(lo) && !Number.isFinite(hi)) return;
+    const a = Number.isFinite(lo) ? Math.max(1, lo) : Math.max(1, hi);
+    const b = Number.isFinite(hi) ? Math.max(1, hi) : a;
+    const minV = Math.min(a, b);
+    const maxV = Math.max(a, b);
+    setLoDraft(String(minV));
+    setHiDraft(String(maxV));
+    onUpdate({ reps_range: [minV, maxV] });
+  };
+
+  const handleAltChange = (raw: string) => {
+    setAltDraft(raw);
+    const parsed = raw
+      .split(/[,，、;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onUpdate({ alternatives: parsed.length > 0 ? parsed : undefined });
+  };
+
   return (
     <div className="editor-item-row">
       <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
@@ -219,8 +317,20 @@ function ItemRow({ item, currentModuleIdx, onRemove, onMoveUp, onMoveDown, onMov
           <div style={{ fontWeight: 500, fontSize: 14 }}>{item.name}</div>
           <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 3 }}>
             {(item.primary_muscles || []).slice(0, 3).join(" · ") || "—"}
+            {" · "}
+            <span className="num" style={{ color: "var(--text-2)" }}>
+              {item.unilateral ? `${item.sets} 组（单侧，每侧 ${item.sets} 组）` : `${item.sets} 组`}
+            </span>
             {item.historical_max_kg ? <span style={{ marginLeft: 8, color: "var(--accent)" }}>历史 {item.historical_max_kg}kg</span> : null}
           </div>
+          {(setTypeMeta || rangeBadge || rirVal !== "" || altList.length > 0) && (
+            <div className="exp-meta-row" style={{ marginTop: 4 }}>
+              {setTypeMeta && <span className={`exp-pill ${setTypeMeta.cls}`}>{setTypeMeta.label}</span>}
+              {rangeBadge && <span className="exp-pill bio num">{rangeBadge}</span>}
+              {rirVal !== "" && <span className="exp-pill rir num">RIR {String(rirVal)}</span>}
+              {altList.length > 0 && <span className="exp-pill bio">替代 ×{altList.length}</span>}
+            </div>
+          )}
         </div>
       </div>
 
@@ -232,13 +342,116 @@ function ItemRow({ item, currentModuleIdx, onRemove, onMoveUp, onMoveDown, onMov
           <Icon name="arrow-down" size={12} />
         </button>
         <select value={currentModuleIdx} onChange={(e) => onMoveModule(Number(e.target.value))} className="editor-select">
-          {MODULE_NAMES.map((n, i) => <option key={n} value={i}>移到 · {n}</option>)}
+          {moduleNames.map((n, i) => <option key={`${n}-${i}`} value={i}>移到 · {n}</option>)}
         </select>
+        <button
+          type="button"
+          className={`editor-mini ${openParams ? "exp-editor-mini-on" : ""}`}
+          onClick={() => setOpenParams((v) => !v)}
+        >
+          <Icon name="set" size={12} />参数
+        </button>
         <div style={{ flex: 1 }} />
         <button className="editor-mini red" onClick={onRemove}>
           <Icon name="trash" size={12} />删除
         </button>
       </div>
+
+      {openParams && (
+        <div className="exp-editor-params">
+          <div className="exp-editor-grid">
+            <div className="exp-field">
+              <label>目标组数</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                className="exp-mini-input num"
+                value={item.sets || 3}
+                onChange={(e) => onUpdate({ sets: Math.max(1, Math.min(20, Number(e.target.value) || 1)) })}
+              />
+            </div>
+
+            <div className="exp-field">
+              <label>组类型</label>
+              <select
+                className="exp-mini-input"
+                value={item.set_type || ""}
+                onChange={(e) => {
+                  const v = e.target.value as "" | SetType;
+                  onUpdate({ set_type: v === "" ? undefined : v });
+                }}
+              >
+                {SET_TYPE_OPTIONS.map((o) => (
+                  <option key={o.value || "default"} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="exp-field">
+              <label>次数区间</label>
+              <div className="exp-range-pair">
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  placeholder="下限"
+                  className="exp-mini-input num"
+                  value={loDraft}
+                  onChange={(e) => handleRangeChange(e.target.value, hiDraft)}
+                  onBlur={normalizeRangeOnBlur}
+                />
+                <span>-</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  placeholder="上限"
+                  className="exp-mini-input num"
+                  value={hiDraft}
+                  onChange={(e) => handleRangeChange(loDraft, e.target.value)}
+                  onBlur={normalizeRangeOnBlur}
+                />
+              </div>
+            </div>
+
+            <div className="exp-field">
+              <label>目标 RIR</label>
+              <input
+                type="text"
+                list="exp-rir-presets"
+                placeholder="如 1-2"
+                className="exp-mini-input num"
+                value={String(rirVal)}
+                onChange={(e) => {
+                  const v = e.target.value.trim();
+                  onUpdate({ rir: v || undefined, target_rir: undefined });
+                }}
+              />
+              <datalist id="exp-rir-presets">
+                <option value="0" />
+                <option value="0-1" />
+                <option value="1" />
+                <option value="1-2" />
+                <option value="2" />
+                <option value="2-3" />
+                <option value="3+" />
+              </datalist>
+            </div>
+          </div>
+
+          <div className="exp-field">
+            <label>替代动作（用顿号、逗号分隔）</label>
+            <input
+              type="text"
+              placeholder="例如：单臂绳索高位下拉、辅助引体向上"
+              className="exp-mini-input"
+              value={altDraft}
+              onChange={(e) => handleAltChange(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

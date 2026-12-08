@@ -24,6 +24,9 @@ const MOVEMENT = [
   "isolation", "mobility", "cardio", "other",
 ];
 const CATEGORY = ["strength", "hypertrophy", "mobility", "activation", "stability", "cardio", "recovery", "assessment"];
+const LENGTH_BIAS = ["lengthened", "mid", "shortened", "mixed"];
+const RESISTANCE_PROFILE = ["descending", "constant", "ascending", "nonlinear"];
+const RECOVERY_COST_TIER = ["low", "medium", "high"];
 
 const SYSTEM_PROMPT = `你是一位专业健身教练与运动解剖学专家。用户会给你一批健身动作的中文名字，你需要为每个动作输出结构化标签。
 
@@ -36,14 +39,52 @@ const SYSTEM_PROMPT = `你是一位专业健身教练与运动解剖学专家。
 6. difficulty 是 1-5 的整数（1=新手/热身/放松，5=进阶复合大重量）。
 7. unilateral 是 true/false（单侧/双侧）。
 8. primary_muscles: 主要发力肌群，1-3 个。secondary_muscles: 协同肌群，0-3 个。
-9. 如果动作名以"SMR-"开头 → category=recovery, movement_pattern=mobility, equipment=["泡沫轴"]或["按摩球"]。
-10. 如果动作名以"静态拉伸"或"动态拉伸"开头 → category=mobility, movement_pattern=mobility。
-11. 如果动作名含"评估" → category=assessment。
-12. 如果动作名含"平衡软垫" → equipment 里必须包含"平衡软垫"，category 至少是 stability。
-13. reasoning 一句话说明主要发力肌群依据，中文，≤30字。
+9. muscle_length_bias 只能是: ${LENGTH_BIAS.join(", ")}（lengthened=偏拉长位，mid=偏中间位，shortened=偏缩短位，mixed=混合/全幅度复合）。
+10. resistance_profile 只能是: ${RESISTANCE_PROFILE.join(", ")}（descending=下降阻力，constant=相对恒定阻力，ascending=上升阻力，nonlinear=其他非线性阻力）。区分外部阻力、关节力矩与目标肌群实际张力；若缺少具体器械结构或绳索方向信息，填合理估计并将 profile_estimated 设为 true。
+11. recovery_cost_tier 只能是: ${RECOVERY_COST_TIER.join(", ")}（low=较低，medium=中等，high=较高），综合轴向负荷、肌腱关节负担、稳定性需求、局部肌肉损伤与全身疲劳评估；不要预设所有拉长位动作都高损伤，也不要预设上升阻力一定低疲劳。
+12. fatigue_factors 为简短中文标签数组（0-4 项，如 ["轴向负荷","肌腱关节负担","稳定性需求","局部肌肉损伤"]，无明显因素可为 []）。
+13. 如果动作名以"SMR-"开头 → category=recovery, movement_pattern=mobility, equipment=["泡沫轴"]或["按摩球"], recovery_cost_tier="low"。
+14. 如果动作名以"静态拉伸"或"动态拉伸"开头 → category=mobility, movement_pattern=mobility, recovery_cost_tier="low"。
+15. 如果动作名含"评估" → category=assessment, recovery_cost_tier="low"。
+16. 如果动作名含"平衡软垫" → equipment 里必须包含"平衡软垫"，category 至少是 stability。
+17. reasoning 一句话说明主要发力肌群与生物力学判断依据，中文，≤40字。
 
 输出格式：
-{"labels":[{"name":"动作名","primary_muscles":["..."],"secondary_muscles":["..."],"equipment":["..."],"movement_pattern":"...","category":"...","difficulty":3,"unilateral":false,"reasoning":"..."}]}`;
+{"labels":[{"name":"动作名","primary_muscles":["..."],"secondary_muscles":["..."],"equipment":["..."],"movement_pattern":"...","category":"...","difficulty":3,"unilateral":false,"muscle_length_bias":"lengthened","resistance_profile":"descending","profile_estimated":true,"recovery_cost_tier":"medium","fatigue_factors":["局部肌肉损伤"],"reasoning":"..."}]}`;
+
+const LENGTH_BIAS_SET = new Set(LENGTH_BIAS);
+const RESISTANCE_PROFILE_SET = new Set(RESISTANCE_PROFILE);
+const RECOVERY_COST_TIER_SET = new Set(RECOVERY_COST_TIER);
+
+function normalizeLabelResponse(parsed: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(parsed.labels)) return parsed;
+  const labels = parsed.labels.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const row = item as Record<string, unknown>;
+    const lengthBias = typeof row.muscle_length_bias === "string" && LENGTH_BIAS_SET.has(row.muscle_length_bias)
+      ? row.muscle_length_bias
+      : null;
+    const resistanceProfile = typeof row.resistance_profile === "string" && RESISTANCE_PROFILE_SET.has(row.resistance_profile)
+      ? row.resistance_profile
+      : null;
+    const recoveryCostTier = typeof row.recovery_cost_tier === "string" && RECOVERY_COST_TIER_SET.has(row.recovery_cost_tier)
+      ? row.recovery_cost_tier
+      : null;
+    const profileEstimated = typeof row.profile_estimated === "boolean" ? row.profile_estimated : true;
+    const fatigueFactors = Array.isArray(row.fatigue_factors)
+      ? row.fatigue_factors.map((x) => String(x).trim()).filter(Boolean).slice(0, 6)
+      : [];
+    return {
+      ...row,
+      muscle_length_bias: lengthBias,
+      resistance_profile: resistanceProfile,
+      profile_estimated: profileEstimated,
+      recovery_cost_tier: recoveryCostTier,
+      fatigue_factors: fatigueFactors,
+    };
+  });
+  return { ...parsed, labels };
+}
 
 function constantTimeEqualStr(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -101,7 +142,7 @@ export default {
     if (!json) {
       return Response.json({ error: "parse_fail", raw: String(text).slice(0, 1000) }, { status: 502 });
     }
-    return Response.json(json);
+    return Response.json(normalizeLabelResponse(json));
   },
 };
 

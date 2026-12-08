@@ -1,0 +1,1168 @@
+/* ================================================================
+   Gym Log — Volume Split, Cycle Workspace & Training Profile Styles
+   Matches styles.css visual language: #0A0A0C / #121216 / #CDFF57 / #ff8c00 / #FF6060
+   ================================================================ */
+
+:root {
+  --warn: #ff8c00;
+  --warn-dim: rgba(255, 140, 0, 0.14);
+  --danger-dim: rgba(255, 96, 96, 0.13);
+  --indirect: #38bdf8;
+  --indirect-dim: rgba(56, 189, 248, 0.16);
+}
+
+/* ========== Shared Cards & Headers ========== */
+.vol-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-l);
+  padding: 18px;
+  margin-bottom: 14px;
+}
+
+.vol-card.accent {
+  border-color: rgba(205, 255, 87, 0.32);
+  background: linear-gradient(180deg, rgba(205, 255, 87, 0.055), var(--surface) 64%);
+}
+
+.vol-card.calm {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), var(--surface) 80%);
+}
+
+.vol-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vol-title {
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.vol-sub {
+  font-size: 12.5px;
+  color: var(--text-3);
+  margin-top: 4px;
+  line-height: 1.55;
+}
+
+.vol-note-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: var(--r-m);
+  background: rgba(205, 255, 87, 0.06);
+  border: 1px solid rgba(205, 255, 87, 0.22);
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+  margin: 10px 0 14px;
+}
+
+.vol-note-banner.warn {
+  background: var(--warn-dim);
+  border-color: rgba(255, 140, 0, 0.34);
+  color: #ffd199;
+}
+
+.vol-note-banner.danger {
+  background: var(--danger-dim);
+  border-color: rgba(255, 96, 96, 0.36);
+  color: #ffb4b4;
+}
+
+/* ========== Badges & Pills ========== */
+.vol-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  background: var(--surface-2);
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
+.vol-badge.acc {
+  color: var(--accent);
+  border-color: rgba(205, 255, 87, 0.38);
+  background: var(--accent-dim);
+}
+
+.vol-badge.warn {
+  color: var(--warn);
+  border-color: rgba(255, 140, 0, 0.38);
+  background: var(--warn-dim);
+}
+
+.vol-badge.danger {
+  color: var(--danger);
+  border-color: rgba(255, 96, 96, 0.4);
+  background: var(--danger-dim);
+}
+
+.vol-badge.info {
+  color: var(--indirect);
+  border-color: rgba(56, 189, 248, 0.35);
+  background: var(--indirect-dim);
+}
+
+.vol-badge.muted {
+  color: var(--text-3);
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+/* ========== Compact Action Bars ========== */
+.vol-cta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 14px;
+}
+
+@media (min-width: 640px) {
+  .vol-cta-grid.cols-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .vol-cta-grid.cols-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.vol-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  transition: 0.15s;
+  white-space: nowrap;
+}
+
+.vol-btn:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.vol-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vol-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+  font-weight: 700;
+}
+
+.vol-btn.primary:hover {
+  filter: brightness(0.94);
+  background: var(--accent);
+}
+
+.vol-btn.warn {
+  border-color: rgba(255, 140, 0, 0.45);
+  background: var(--warn-dim);
+  color: #ffbe66;
+}
+
+.vol-btn.danger {
+  border-color: rgba(255, 96, 96, 0.4);
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+
+.vol-btn.sm {
+  height: 34px;
+  padding: 0 11px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+/* ========== KPI Strip ========== */
+.vol-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 14px;
+}
+
+@media (min-width: 520px) {
+  .vol-kpis.cols-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .vol-kpis.cols-6 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.vol-kpi {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  border-radius: var(--r-m);
+  padding: 10px 12px;
+}
+
+.vol-kpi-k {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.3;
+}
+
+.vol-kpi-v {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 3px;
+  line-height: 1.2;
+}
+
+.vol-kpi-v.acc {
+  color: var(--accent);
+}
+
+.vol-kpi-v.warn {
+  color: var(--warn);
+}
+
+.vol-kpi-v small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  margin-left: 2px;
+}
+
+/* ========== Forms (Profile, Recovery, Custom Exercise) ========== */
+.vol-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+@media (min-width: 540px) {
+  .vol-form-grid.cols-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.vol-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vol-field.full {
+  grid-column: 1 / -1;
+}
+
+.vol-field label {
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.vol-input,
+.vol-select,
+.vol-textarea {
+  width: 100%;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.vol-input:focus,
+.vol-select:focus,
+.vol-textarea:focus {
+  border-color: rgba(205, 255, 87, 0.55);
+}
+
+.vol-textarea {
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.vol-textarea.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ========== 16-Muscle Priority Matrix (TrainingProfile) ========== */
+.vol-zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+  margin: 16px 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.vol-mp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  margin-bottom: 8px;
+}
+
+.vol-mp-row.p1 {
+  border-color: rgba(205, 255, 87, 0.28);
+  background: rgba(205, 255, 87, 0.035);
+}
+
+.vol-mp-row.p0 {
+  opacity: 0.62;
+}
+
+.vol-mp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vol-mp-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.vol-prio-pills {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--surface-2);
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+}
+
+.vol-prio-pill {
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  transition: 0.15s;
+}
+
+.vol-prio-pill.on-1 {
+  background: var(--accent);
+  color: #000;
+}
+
+.vol-prio-pill.on-2 {
+  background: rgba(255, 140, 0, 0.24);
+  color: #ffc266;
+}
+
+.vol-prio-pill.on-3 {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
+.vol-prio-pill.on-0 {
+  background: rgba(255, 96, 96, 0.18);
+  color: #ff9c9c;
+}
+
+.vol-mp-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.vol-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 2px 4px;
+}
+
+.vol-stepper button {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vol-stepper button:hover {
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.vol-stepper span {
+  min-width: 30px;
+  text-align: center;
+  color: var(--text);
+  font-weight: 650;
+}
+
+.vol-range-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vol-range-input {
+  width: 44px;
+  text-align: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 4px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+/* ========== Recovery Check-in Scales & Joint Chips ========== */
+.vol-scale {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.vol-scale-btn {
+  padding: 8px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  transition: 0.15s;
+}
+
+.vol-scale-btn b {
+  font-size: 14px;
+}
+
+.vol-scale-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.vol-scale-btn.on-warn {
+  border-color: var(--warn);
+  background: var(--warn-dim);
+  color: var(--warn);
+}
+
+.vol-scale-btn.on-danger {
+  border-color: var(--danger);
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+
+.vol-joint-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.vol-joint-chip {
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: 0.15s;
+}
+
+.vol-joint-chip.mild {
+  border-color: rgba(255, 140, 0, 0.55);
+  background: rgba(255, 140, 0, 0.16);
+  color: #ffc570;
+}
+
+.vol-joint-chip.moderate {
+  border-color: rgba(255, 100, 50, 0.7);
+  background: rgba(255, 100, 50, 0.22);
+  color: #ffa07a;
+}
+
+.vol-joint-chip.severe {
+  border-color: var(--danger);
+  background: var(--danger-dim);
+  color: #ff9c9c;
+  font-weight: 650;
+}
+
+.vol-rec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  margin-bottom: 7px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.vol-rec-row:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* ========== Cycle Day Cards ========== */
+.vol-days-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vol-day-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-l);
+  padding: 16px;
+  transition: border-color 0.15s;
+}
+
+.vol-day-card.today {
+  border-color: rgba(205, 255, 87, 0.55);
+  box-shadow: 0 0 0 1px rgba(205, 255, 87, 0.12) inset;
+  background: linear-gradient(180deg, rgba(205, 255, 87, 0.06), var(--surface) 60%);
+}
+
+.vol-day-card.rest {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.vol-day-card.done {
+  border-color: rgba(205, 255, 87, 0.24);
+}
+
+.vol-day-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vol-day-idx {
+  font-family: var(--num);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.vol-day-card.today .vol-day-idx {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+}
+
+.vol-day-title {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+  flex: 1;
+  min-width: 140px;
+}
+
+.vol-day-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.vol-day-ex-list {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vol-day-ex-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.vol-day-ex-item.warmup {
+  opacity: 0.65;
+}
+
+.vol-day-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* ========== Split Matrix & Inline SVG Charts ========== */
+.vol-chart-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-l);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.vol-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  margin: 8px 0 12px;
+}
+
+.vol-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vol-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.vol-dot.direct {
+  background: var(--accent);
+}
+
+.vol-dot.indirect {
+  background: var(--indirect);
+}
+
+.vol-dot.target {
+  background: transparent;
+  border: 1.5px dashed #fff;
+}
+
+.vol-dot.warn {
+  background: var(--warn);
+}
+
+/* Stacked muscle bar rows */
+.vol-mbar-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 66px;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 0;
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.vol-mbar-row:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.vol-mbar-name {
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+.vol-mbar-track {
+  position: relative;
+  height: 12px;
+  background: var(--surface-2);
+  border-radius: 4px;
+  overflow: visible;
+}
+
+.vol-mbar-inner {
+  height: 100%;
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+}
+
+.vol-mbar-direct {
+  height: 100%;
+  background: linear-gradient(90deg, rgba(205, 255, 87, 0.72), var(--accent));
+}
+
+.vol-mbar-direct.over {
+  background: linear-gradient(90deg, rgba(255, 140, 0, 0.75), var(--warn));
+}
+
+.vol-mbar-indirect {
+  height: 100%;
+  background: rgba(56, 189, 248, 0.55);
+}
+
+.vol-mbar-target-band {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  border-left: 1.5px dashed rgba(255, 255, 255, 0.65);
+  border-right: 1.5px dashed rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+}
+
+.vol-mbar-val {
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* Matrix table */
+.vol-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+
+.vol-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  min-width: 480px;
+}
+
+.vol-table th,
+.vol-table td {
+  padding: 8px 7px;
+  text-align: center;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.vol-table th {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-3);
+  background: var(--surface-2);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.vol-table th:first-child,
+.vol-table td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  text-align: left;
+  padding-left: 10px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  font-weight: 550;
+  color: var(--text);
+}
+
+.vol-table th:first-child {
+  background: var(--surface-2);
+  z-index: 3;
+}
+
+.vol-table tr:last-child td {
+  border-bottom: none;
+}
+
+.vol-table tr.selected td {
+  background: rgba(205, 255, 87, 0.06);
+}
+
+.vol-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  border-radius: 6px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.vol-cell.c0 {
+  color: var(--text-3);
+  opacity: 0.35;
+}
+
+.vol-cell.c1 {
+  background: rgba(205, 255, 87, 0.14);
+  color: var(--accent);
+}
+
+.vol-cell.c2 {
+  background: rgba(205, 255, 87, 0.28);
+  color: var(--accent);
+}
+
+.vol-cell.c3 {
+  background: rgba(205, 255, 87, 0.5);
+  color: #000;
+}
+
+.vol-cell.cover {
+  background: rgba(255, 140, 0, 0.32);
+  color: #ffd199;
+  border: 1px solid rgba(255, 140, 0, 0.55);
+}
+
+.vol-table-foot td {
+  background: var(--surface-2) !important;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* Recovery-cost 3-column tiers */
+.vol-cost-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 600px) {
+  .vol-cost-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.vol-cost-col {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 12px;
+}
+
+.vol-cost-col.low {
+  border-top: 2px solid var(--accent);
+}
+
+.vol-cost-col.medium {
+  border-top: 2px solid var(--warn);
+}
+
+.vol-cost-col.high {
+  border-top: 2px solid var(--danger);
+}
+
+.vol-cost-item {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.vol-cost-item:last-child {
+  border-bottom: none;
+}
+
+/* ========== Validation 6-Rule Checklist ========== */
+.vol-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vol-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.vol-check-item.pass {
+  border-color: rgba(205, 255, 87, 0.22);
+}
+
+.vol-check-item.warn {
+  border-color: rgba(255, 140, 0, 0.35);
+  background: rgba(255, 140, 0, 0.06);
+}
+
+.vol-check-item.error {
+  border-color: rgba(255, 96, 96, 0.42);
+  background: rgba(255, 96, 96, 0.07);
+}
+
+.vol-check-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.vol-check-item.pass .vol-check-dot {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.vol-check-item.warn .vol-check-dot {
+  background: var(--warn-dim);
+  color: var(--warn);
+}
+
+.vol-check-item.error .vol-check-dot {
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+
+/* ========== Import Resolution Cards ========== */
+.vol-unmatched-row {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 140, 0, 0.32);
+  background: rgba(255, 140, 0, 0.05);
+  margin-bottom: 10px;
+}
+
+/* ========== Cycle Review (A/B/C/D/E) ========== */
+.vol-diag-card {
+  padding: 13px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  margin-bottom: 10px;
+}
+
+.vol-diag-card.selected {
+  border-color: rgba(205, 255, 87, 0.55);
+  background: rgba(205, 255, 87, 0.05);
+}
+
+.vol-diag-case {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-family: var(--num);
+  font-weight: 800;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.vol-diag-case.A {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+.vol-diag-case.B {
+  background: var(--indirect-dim);
+  color: var(--indirect);
+}
+.vol-diag-case.C {
+  background: var(--warn-dim);
+  color: var(--warn);
+}
+.vol-diag-case.D {
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+.vol-diag-case.E {
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+
+.vol-checklist {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.65;
+}
+
+/* ========== Exercises Prefs & Biomechanics Badges ========== */
+.vol-ex-pref-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 6px;
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.vol-ex-pref-badge.core {
+  background: rgba(205, 255, 87, 0.88);
+  color: #000;
+  border-color: var(--accent);
+}
+
+.vol-ex-pref-badge.favorite {
+  background: rgba(56, 189, 248, 0.85);
+  color: #000;
+}
+
+.vol-ex-pref-badge.excluded {
+  background: rgba(255, 96, 96, 0.88);
+  color: #fff;
+}
+
+.vol-ex-pref-badge.caution {
+  background: rgba(255, 140, 0, 0.88);
+  color: #000;
+}
+
+.vol-ex-custom-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  font-size: 9.5px;
+  font-weight: 650;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(10, 10, 12, 0.78);
+  color: var(--accent);
+  border: 1px solid rgba(205, 255, 87, 0.35);
+}
+
+.vol-pref-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.vol-pref-pill {
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  transition: 0.15s;
+}
+
+.vol-pref-pill.on-core {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+}
+
+.vol-pref-pill.on-favorite {
+  background: var(--indirect-dim);
+  border-color: var(--indirect);
+  color: var(--indirect);
+}
+
+.vol-pref-pill.on-excluded {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.vol-pref-pill.on-caution {
+  background: var(--warn-dim);
+  border-color: var(--warn);
+  color: #ffc266;
+}
+
+.vol-bio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.vol-inline-btn {
+  height: 46px;
+  padding: 0 14px;
+  border-radius: var(--r-m);
+  background: var(--accent);
+  color: #000;
+  font-weight: 700;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.vol-inline-btn:hover {
+  filter: brightness(0.94);
+}

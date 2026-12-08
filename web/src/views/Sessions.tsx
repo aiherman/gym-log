@@ -1,10 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { invalidateCache } from "../cache";
 import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
-import type { SessionSummary } from "../types";
+import "../styles-exp.css";
+import type { SessionSummary, SetType } from "../types";
+
+const WARMUP_MOD_RE = /训练准备|神经肌肉激活|训练恢复|热身|激活|恢复|放松|拉伸/i;
+const WARMUP_EX_RE = /^(SMR-|静态拉伸|动态拉伸)/i;
+
+const SET_BADGE_LABEL: Record<string, string> = {
+  working: "正式",
+  warmup: "热身",
+  dropset: "递减",
+  superset: "超级",
+  other: "其他",
+};
+
+function resolveSetType(st: any, moduleName: string, motionName: string): SetType {
+  if (
+    st.set_type === "working" ||
+    st.set_type === "warmup" ||
+    st.set_type === "dropset" ||
+    st.set_type === "superset" ||
+    st.set_type === "other"
+  ) {
+    return st.set_type;
+  }
+  if (WARMUP_MOD_RE.test(moduleName || "") || WARMUP_EX_RE.test(motionName || "")) {
+    return "warmup";
+  }
+  return "working";
+}
+
+function getVisibleSets(sets: any[] | undefined): any[] {
+  const all = sets || [];
+  const req = all.filter((st) => st.required);
+  return req.length > 0 ? req : all;
+}
 
 export default function SessionsView() {
   const [items, setItems] = useState<SessionSummary[]>([]);
@@ -62,6 +96,11 @@ export default function SessionsView() {
               <span className="htitle">
                 <b>{r.plan_title || r.class_name}</b>
                 <span className="tags">
+                  {r.cycle_day_index ? (
+                    <i className="tag acc num">
+                      {r.cycle_round ? `R${r.cycle_round} · ` : ""}D{r.cycle_day_index}
+                    </i>
+                  ) : null}
                   {r.plan_part && <i className="tag">{r.plan_part}</i>}
                   {r.plan_series && <i className="tag">{r.plan_series}</i>}
                   {r.plan_load_type && <i className="tag">{r.plan_load_type}</i>}
@@ -118,12 +157,101 @@ function groupByMonth(rows: SessionSummary[]): { month: string; rows: SessionSum
 function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }) {
   const [d, setD] = useState<any>(null);
   const [saving, setSaving] = useState(false);
+  const [classifyingIds, setClassifyingIds] = useState<Record<number, boolean>>({});
   const [msg, setMsg] = useState<string | null>(null);
   const [showShare, setShowShare] = useState(false);
 
   useEffect(() => {
     if (s.has_detail) api(`/api/sessions/${s.training_id}`).then(setD);
   }, [s.training_id, s.has_detail]);
+
+  const setCounts = useMemo(() => {
+    let working = 0;
+    let warmup = 0;
+    for (const m of d?.modules || []) {
+      for (const lg of m.load_groups || []) {
+        if (lg.disabled) continue;
+        for (const a of lg.action_motions || []) {
+          for (const st of getVisibleSets(a.sets)) {
+            const t = resolveSetType(st, m.module_name, a.motion_name);
+            if (t === "warmup") warmup++;
+            else working++;
+          }
+        }
+      }
+    }
+    return { working, warmup };
+  }, [d]);
+
+  const applySetClassifications = async (updates: { set_id: number; set_type: SetType }[]) => {
+    if (updates.length === 0) return;
+    const updateMap = new Map(updates.map((u) => [u.set_id, u.set_type]));
+    const prevSnapshot = d;
+
+    setClassifyingIds((prev) => {
+      const next = { ...prev };
+      for (const u of updates) next[u.set_id] = true;
+      return next;
+    });
+    setMsg(null);
+
+    // Optimistic update
+    setD((curr: any) => {
+      if (!curr) return curr;
+      return {
+        ...curr,
+        modules: (curr.modules || []).map((m: any) => ({
+          ...m,
+          load_groups: (m.load_groups || []).map((lg: any) => ({
+            ...lg,
+            action_motions: (lg.action_motions || []).map((a: any) => ({
+              ...a,
+              sets: (a.sets || []).map((st: any) => {
+                const sid = Number(st.id ?? st.set_id);
+                const nextType = updateMap.get(sid);
+                return nextType ? { ...st, set_type: nextType } : st;
+              }),
+            })),
+          })),
+        })),
+      };
+    });
+
+    try {
+      await api(`/api/sessions/${s.training_id}/sets/classify`, {
+        method: "PATCH",
+        body: JSON.stringify({ updates }),
+      });
+      invalidateCache();
+    } catch (e: any) {
+      setD(prevSnapshot);
+      setMsg("更新组型失败: " + (e?.data?.message || e?.data?.error || e?.message));
+    } finally {
+      setClassifyingIds((prev) => {
+        const next = { ...prev };
+        for (const u of updates) delete next[u.set_id];
+        return next;
+      });
+    }
+  };
+
+  const toggleSingleSet = (st: any, currentType: SetType) => {
+    const sid = Number(st.id ?? st.set_id);
+    if (!Number.isFinite(sid) || sid <= 0) return;
+    const nextType: SetType = currentType === "warmup" ? "working" : "warmup";
+    applySetClassifications([{ set_id: sid, set_type: nextType }]);
+  };
+
+  const toggleMotionSets = (a: any, moduleName: string) => {
+    const visible = getVisibleSets(a.sets);
+    const hasAnyWorking = visible.some((st) => resolveSetType(st, moduleName, a.motion_name) !== "warmup");
+    const targetType: SetType = hasAnyWorking ? "warmup" : "working";
+    const updates = visible
+      .map((st) => Number(st.id ?? st.set_id))
+      .filter((sid) => Number.isFinite(sid) && sid > 0)
+      .map((set_id) => ({ set_id, set_type: targetType }));
+    applySetClassifications(updates);
+  };
 
   const saveAsPlan = async () => {
     const defName = `${s.plan_title || s.class_name} · ${s.date}`;
@@ -157,7 +285,7 @@ function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }
         </div>
         {!hasDetail && (
           <div style={{ marginTop: 12, fontSize: 13, color: "var(--text-2)", lineHeight: 1.6 }}>
-            这是<b style={{ color: "var(--text)" }}>{s.training_type_label || "团体课"}</b>，无动作详情。你可以把这节课推荐给其他人，让他们也去打卡。
+            这是<b style={{ color: "var(--text)" }}>{s.training_type_label || "团体课"}</b>，无动作详情。团课会作为有氧与综合体能负荷纳入恢复上下文，不会虚构增肌组数。
           </div>
         )}
         {d?.body_load && d.body_load.length > 0 && (
@@ -199,36 +327,103 @@ function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }
 
       <DebriefCard trainingId={s.training_id} autoLoad={false} compact />
 
+      {hasDetail && d?.modules && (
+        <div className="exp-sess-bar">
+          <span className="exp-pill set-working num">正式 {setCounts.working} 组</span>
+          <span className="exp-pill set-warmup num">热身 {setCounts.warmup} 组</span>
+          <span className="exp-sess-bar-hint">
+            点击每组「正式 / 热身」徽章可修正容量归类，绝不篡改超猩原始同步数据。
+          </span>
+        </div>
+      )}
+
       {d?.modules?.map((m: any) => (
         <div key={m.id} className="plan-module">
           <h4>{m.module_name}</h4>
-          {(m.load_groups || []).map((lg: any) => (
+          {(m.load_groups || []).filter((lg: any) => !lg.disabled).map((lg: any) => (
             <div key={lg.id}>
               {lg.group_name && (
                 <div style={{ fontSize: 11, color: "var(--text-3)", margin: "8px 0", letterSpacing: ".08em" }}>
                   {lg.group_name}
                 </div>
               )}
-              {(lg.action_motions || []).map((a: any) => (
-                <div key={a.id} className="plan-item">
-                  {a.motion_image
-                    ? <img src={a.motion_image} alt="" loading="lazy" />
-                    : <div style={{ width: 56, height: 56, background: "var(--surface-2)", borderRadius: 10, flexShrink: 0 }} />}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="name">{a.motion_name}</div>
-                    <div className="sets">
-                      {(a.sets || []).filter((st: any) => st.required).map((st: any, j: number) => (
-                        <div key={j}>
-                          {st.rm_kg ? `${st.rm_kg}kg` : ""}
-                          {st.times ? ` × ${st.times}次` : ""}
-                          {st.second ? ` × ${st.second}秒` : ""}
-                          {st.interval_raw ? ` · 歇${st.interval_raw}s` : ""}
-                        </div>
-                      ))}
+              {(lg.action_motions || []).map((a: any) => {
+                const visibleSets = getVisibleSets(a.sets);
+                const hasSetIds = visibleSets.some((st: any) => Number(st.id ?? st.set_id) > 0);
+                const anyWorking = visibleSets.some(
+                  (st: any) => resolveSetType(st, m.module_name, a.motion_name) !== "warmup",
+                );
+                const motionBusy = visibleSets.some((st: any) => Boolean(classifyingIds[Number(st.id ?? st.set_id)]));
+
+                return (
+                  <div key={a.id} className="plan-item">
+                    {a.motion_image
+                      ? <img src={a.motion_image} alt="" loading="lazy" />
+                      : <div style={{ width: 56, height: 56, background: "var(--surface-2)", borderRadius: 10, flexShrink: 0 }} />}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="exp-sess-motion-head">
+                        <div className="name">{a.motion_name}</div>
+                        {hasSetIds && visibleSets.length > 1 && (
+                          <button
+                            type="button"
+                            className="exp-motion-batch-btn"
+                            disabled={motionBusy}
+                            onClick={() => toggleMotionSets(a, m.module_name)}
+                          >
+                            {anyWorking ? "全标热身" : "全标正式"}
+                          </button>
+                        )}
+                      </div>
+                      <div className="sets">
+                        {visibleSets.map((st: any, j: number) => {
+                          const setId = Number(st.id ?? st.set_id);
+                          const hasId = Number.isFinite(setId) && setId > 0;
+                          const effType = resolveSetType(st, m.module_name, a.motion_name);
+                          const busy = hasId && Boolean(classifyingIds[setId]);
+                          const label = SET_BADGE_LABEL[effType] || "正式";
+                          const visibleTechniqueTag =
+                            st.technique_tag &&
+                            st.technique_tag !== "manual_working" &&
+                            st.technique_tag !== "manual_override"
+                              ? st.technique_tag
+                              : null;
+                          return (
+                            <div key={hasId ? setId : j} className="exp-sess-set-row">
+                              <button
+                                type="button"
+                                className={`exp-sess-set-btn ${effType}`}
+                                disabled={!hasId || busy}
+                                onClick={() => toggleSingleSet(st, effType)}
+                                title={
+                                  hasId
+                                    ? effType === "warmup"
+                                      ? "点击切换为正式组（计入容量池）"
+                                      : "点击切换为热身组（不计入容量池）"
+                                    : undefined
+                                }
+                              >
+                                {busy ? "…" : label}
+                              </button>
+                              <span className="num">
+                                {st.rm_kg ? `${st.rm_kg}kg` : ""}
+                                {st.times ? `${st.rm_kg ? " × " : ""}${st.times}次` : ""}
+                                {st.second ? `${st.rm_kg || st.times ? " · " : ""}${st.second}秒` : ""}
+                                {st.interval_raw ? ` · 歇${st.interval_raw}s` : ""}
+                              </span>
+                              {st.rir != null && (
+                                <span className="exp-pill rir num">RIR {st.rir}</span>
+                              )}
+                              {visibleTechniqueTag && (
+                                <span className="exp-pill bio">{visibleTechniqueTag}</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ))}
         </div>

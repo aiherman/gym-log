@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Icon } from "../components/Icon";
 import type { CandidateItem, WorkoutPlanDetail } from "../types";
+import { CycleWorkspace } from "./CycleWorkspace";
 import { PlanResultCard } from "./PlanResultCard";
 import { CandidatesView } from "./ai-plan/CandidatesView";
 import { ThinkingOverlay } from "./ai-plan/ThinkingOverlay";
@@ -28,6 +29,9 @@ const STAGES = [
 const ENERGY_TXT = ["", "很疲惫", "偏低", "还行", "充沛", "满电"];
 
 export default function AIPlanView({ initialPart }: { initialPart?: string }) {
+  const [mode, setMode] = useState<"cycle" | "single">(() =>
+    initialPart && PARTS.includes(initialPart) ? "single" : "cycle",
+  );
   const [parts, setParts] = useState<string[]>(
     initialPart && PARTS.includes(initialPart) ? [initialPart] : ["背"],
   );
@@ -47,6 +51,7 @@ export default function AIPlanView({ initialPart }: { initialPart?: string }) {
 
   useEffect(() => {
     if (initialPart && PARTS.includes(initialPart)) {
+      setMode("single");
       setParts([initialPart]);
     }
   }, [initialPart]);
@@ -141,6 +146,28 @@ export default function AIPlanView({ initialPart }: { initialPart?: string }) {
     }
   };
 
+  const modeBar = (
+    <div className="seg" style={{ marginTop: 22 }}>
+      <button className={mode === "cycle" ? "on" : ""} onClick={() => setMode("cycle")}>
+        周期容量切割（AI协作）
+      </button>
+      <button className={mode === "single" ? "on" : ""} onClick={() => setMode("single")}>
+        单次快速排课（超猩）
+      </button>
+    </div>
+  );
+
+  if (mode === "cycle") {
+    return (
+      <>
+        {modeBar}
+        <div className="pane">
+          <CycleWorkspace mode="ai-collab" />
+        </div>
+      </>
+    );
+  }
+
   if (plan) {
     return (
       <PlanResult
@@ -174,6 +201,8 @@ export default function AIPlanView({ initialPart }: { initialPart?: string }) {
 
   return (
     <>
+      {modeBar}
+
       <div className="hero">
         <div className="lab">TODAY · {dateStr} 星期{weekday}</div>
         <div className="big num">

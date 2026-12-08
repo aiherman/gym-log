@@ -42,6 +42,10 @@ export class Router {
     return this.add("POST", pattern, handler, auth);
   }
 
+  put(pattern: string | RegExp, handler: RouteHandler, auth: AuthMode = "user"): this {
+    return this.add("PUT", pattern, handler, auth);
+  }
+
   patch(pattern: string | RegExp, handler: RouteHandler, auth: AuthMode = "user"): this {
     return this.add("PATCH", pattern, handler, auth);
   }

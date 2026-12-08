@@ -112,14 +112,25 @@ CREATE TABLE IF NOT EXISTS exercises (
   difficulty          INTEGER,
   unilateral          INTEGER DEFAULT 0,
   labeled_at          TEXT,
+  -- 生物力学 / 恢复成本 / 自定义动作扩展
+  muscle_length_bias    TEXT,                        -- 'lengthened' | 'mid' | 'shortened' | 'mixed'
+  resistance_profile    TEXT,                        -- 'descending' | 'constant' | 'ascending' | 'nonlinear'
+  profile_estimated     INTEGER NOT NULL DEFAULT 1,  -- 缺具体器械结构时为估计值
+  recovery_cost_tier    TEXT,                        -- 'low' | 'medium' | 'high'
+  fatigue_factors_json  TEXT,                        -- JSON: 轴向负荷/关节负担/稳定性/局部损伤
+  indirect_weights_json TEXT,                        -- JSON: 覆盖默认 0.5 间接刺激权重
+  is_custom             INTEGER NOT NULL DEFAULT 0,  -- 0=系统/超猩动作 1=用户自建动作
+  created_by_user_id    TEXT,
   -- 元数据
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX IF NOT EXISTS idx_ex_name     ON exercises(name);
-CREATE INDEX IF NOT EXISTS idx_ex_labeled  ON exercises(labeled_at);
-CREATE INDEX IF NOT EXISTS idx_ex_category ON exercises(category);
-CREATE INDEX IF NOT EXISTS idx_ex_pattern  ON exercises(movement_pattern);
+CREATE INDEX IF NOT EXISTS idx_ex_name          ON exercises(name);
+CREATE INDEX IF NOT EXISTS idx_ex_labeled       ON exercises(labeled_at);
+CREATE INDEX IF NOT EXISTS idx_ex_category      ON exercises(category);
+CREATE INDEX IF NOT EXISTS idx_ex_pattern       ON exercises(movement_pattern);
+CREATE INDEX IF NOT EXISTS idx_ex_custom_user   ON exercises(is_custom, created_by_user_id);
+CREATE INDEX IF NOT EXISTS idx_ex_recovery_tier ON exercises(recovery_cost_tier);
 
 
 -- ========== 训练记录（按 user 分区）==========
@@ -154,6 +165,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   plan_training_total INTEGER,
   plan_finish_count   INTEGER,
   detail_photo        TEXT,
+  -- 训练周期与体感反馈扩展
+  cycle_id            INTEGER,
+  cycle_day_index     INTEGER,
+  cycle_round         INTEGER,
+  readiness_json      TEXT,
+  post_feedback_json  TEXT,
   -- 元数据
   raw_detail_json     TEXT,                        -- 原始 detail 备份（可查错）
   source              TEXT NOT NULL DEFAULT 'smc-api', -- 'smc-api' | 'self-runner' | 'self-manual' | 'manual' | 'legacy'
@@ -164,6 +181,7 @@ CREATE INDEX IF NOT EXISTS idx_sess_user_date  ON sessions(user_id, date DESC);
 CREATE INDEX IF NOT EXISTS idx_sess_user_start ON sessions(user_id, start_time DESC);
 CREATE INDEX IF NOT EXISTS idx_sess_user_month ON sessions(user_id, month);
 CREATE INDEX IF NOT EXISTS idx_sess_type       ON sessions(user_id, training_type);
+CREATE INDEX IF NOT EXISTS idx_sess_user_cycle ON sessions(user_id, cycle_id, cycle_round, cycle_day_index);
 
 CREATE TABLE IF NOT EXISTS session_body_load (
   user_id             TEXT NOT NULL,
@@ -245,12 +263,16 @@ CREATE TABLE IF NOT EXISTS action_sets (
   interval_raw        TEXT,                        -- '60-90'
   interval_min_s      INTEGER,
   interval_max_s      INTEGER,
-  date                TEXT NOT NULL                -- 冗余便于按天聚合
+  date                TEXT NOT NULL,               -- 冗余便于按天聚合
+  set_type            TEXT NOT NULL DEFAULT 'working', -- 'working' | 'warmup' | 'dropset' | 'superset' | 'other'
+  rir                 REAL,
+  technique_tag       TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_as_am          ON action_sets(action_motion_id, data_order);
-CREATE INDEX IF NOT EXISTS idx_as_motion      ON action_sets(motion_id, date);
-CREATE INDEX IF NOT EXISTS idx_as_user_date   ON action_sets(user_id, date);
-CREATE INDEX IF NOT EXISTS idx_as_user_motion ON action_sets(user_id, motion_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_am             ON action_sets(action_motion_id, data_order);
+CREATE INDEX IF NOT EXISTS idx_as_motion         ON action_sets(motion_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_user_date      ON action_sets(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_user_motion    ON action_sets(user_id, motion_id, date);
+CREATE INDEX IF NOT EXISTS idx_as_user_type_date ON action_sets(user_id, set_type, date);
 
 
 -- ========== 训练计划 ==========
@@ -313,6 +335,95 @@ CREATE TABLE IF NOT EXISTS user_analytics_cache (
   updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (user_id, cache_key)
 );
+
+
+-- ========== 自然健身容量切割：训练者画像、动作偏好、周期与恢复 ==========
+
+CREATE TABLE IF NOT EXISTS user_training_profiles (
+  user_id                TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  basics_json            TEXT,
+  stage_json             TEXT,
+  schedule_json          TEXT,
+  muscle_priorities_json TEXT,
+  updated_at             TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS user_exercise_prefs (
+  user_id                TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  motion_id              INTEGER NOT NULL REFERENCES exercises(motion_id) ON DELETE CASCADE,
+  pref_status            TEXT NOT NULL,               -- 'core' | 'favorite' | 'excluded' | 'caution'
+  exclude_variants       INTEGER NOT NULL DEFAULT 1,
+  caution_joints_json    TEXT,
+  note                   TEXT,
+  updated_at             TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, motion_id)
+);
+CREATE INDEX IF NOT EXISTS idx_uep_user_status ON user_exercise_prefs(user_id, pref_status);
+
+CREATE TABLE IF NOT EXISTS training_cycles (
+  id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id                TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name                   TEXT NOT NULL,
+  split_label            TEXT,
+  train_days             INTEGER NOT NULL DEFAULT 4,
+  rest_days              INTEGER NOT NULL DEFAULT 1,
+  target_weekly_sets     INTEGER,
+  round_count            INTEGER NOT NULL DEFAULT 0,
+  status                 TEXT NOT NULL DEFAULT 'active', -- 'active' | 'archived'
+  matrix_json            TEXT,
+  validation_json        TEXT,
+  source                 TEXT NOT NULL DEFAULT 'external_ai', -- 'external_ai' | 'manual'
+  notes                  TEXT,
+  created_at             TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at             TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_cycles_user_status ON training_cycles(user_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS cycle_days (
+  id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+  cycle_id               INTEGER NOT NULL REFERENCES training_cycles(id) ON DELETE CASCADE,
+  day_index              INTEGER NOT NULL,
+  day_type               TEXT NOT NULL DEFAULT 'train',  -- 'train' | 'rest'
+  title                  TEXT NOT NULL,
+  priority_muscles_json  TEXT,
+  estimated_duration_min INTEGER,
+  workout_plan_id        INTEGER REFERENCES workout_plans(id) ON DELETE SET NULL,
+  UNIQUE(cycle_id, day_index)
+);
+CREATE INDEX IF NOT EXISTS idx_cycle_days_cycle ON cycle_days(cycle_id, day_index);
+CREATE INDEX IF NOT EXISTS idx_cycle_days_plan  ON cycle_days(workout_plan_id);
+
+CREATE TABLE IF NOT EXISTS recovery_logs (
+  user_id                TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date                   TEXT NOT NULL,
+  sleep_hours            REAL,
+  sleep_quality          INTEGER,
+  stress_level           INTEGER,
+  fatigue_level          INTEGER,
+  bodyweight_kg          REAL,
+  soreness_json          TEXT,
+  joint_discomfort_json  TEXT,
+  cardio_note            TEXT,
+  updated_at             TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, date)
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_user_date ON recovery_logs(user_id, date DESC);
+
+CREATE TABLE IF NOT EXISTS cycle_adjustment_logs (
+  id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id                TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cycle_id               INTEGER NOT NULL REFERENCES training_cycles(id) ON DELETE CASCADE,
+  round_from             INTEGER,
+  round_to               INTEGER,
+  diagnosis_case         TEXT NOT NULL,               -- 'A' | 'B' | 'C' | 'D' | 'E'
+  muscle                 TEXT NOT NULL,
+  old_weekly_sets        INTEGER,
+  new_weekly_sets        INTEGER,
+  rationale              TEXT,
+  created_at             TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_cal_user_cycle   ON cycle_adjustment_logs(user_id, cycle_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cal_cycle_muscle ON cycle_adjustment_logs(cycle_id, muscle);
 
 
 -- ========== 视图：常用聚合 ==========

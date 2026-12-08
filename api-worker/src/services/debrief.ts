@@ -14,6 +14,7 @@ import {
   parseJsonArray,
 } from "../lib/domain";
 import { errorJson, json } from "../lib/http";
+import { normalizeActionWorkingSets } from "../lib/volume-engine";
 import { calcEstimated1RM } from "../routes/stats";
 
 const DEBRIEF_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
@@ -22,6 +23,9 @@ export interface DebriefExercise {
   motion_id: number;
   name: string;
   sets_count: number;
+  working_sets: number;
+  warmup_sets: number;
+  avg_rir: number | null;
   total_reps: number;
   max_kg: number;
   e1rm_kg: number;
@@ -40,9 +44,27 @@ export interface SessionDebriefResult {
   metrics: {
     exercise_count: number;
     total_sets: number;
+    working_sets: number;
+    warmup_sets: number;
+    avg_rir: number | null;
+    diminishing_returns_warning: boolean;
     total_reps: number;
     total_volume_kg: number;
   };
+  rir_summary: {
+    recorded_sets: number;
+    avg_rir: number | null;
+    near_failure_sets: number;
+  };
+  active_cycle: {
+    id: number;
+    name: string;
+    split_label: string | null;
+    round_count: number;
+    target_weekly_sets: number | null;
+    session_day_index: number | null;
+    session_round: number | null;
+  } | null;
   hit_parts: string[];
   weekly_balance: { key: string; label: string; value: number }[];
   exercises: DebriefExercise[];
@@ -61,29 +83,8 @@ export async function generateSessionDebrief(
   trainingId: number,
 ): Promise<Response> {
   const weekStart = dateOffsetBjt(-6);
-  const [sessRes, bodyRows, actionRows, setRows, weekBLRows, weekAMRows] = await env.DB.batch<any>([
-    env.DB.prepare(
-      `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
-              training_type_label, trainer, box_name
-       FROM sessions WHERE user_id=? AND training_id=?`,
-    ).bind(userId, trainingId),
-    env.DB.prepare(
-      "SELECT body_part, level FROM session_body_load WHERE user_id=? AND training_id=?",
-    ).bind(userId, trainingId),
-    env.DB.prepare(
-      `SELECT am.id, am.motion_id, e.name AS motion_name, e.primary_muscles
-       FROM action_motions am
-       JOIN exercises e ON e.motion_id = am.motion_id
-       WHERE am.user_id=? AND am.training_id=?
-       ORDER BY am.data_order`,
-    ).bind(userId, trainingId),
-    env.DB.prepare(
-      `SELECT act.action_motion_id, act.rm_kg, act.times, act.second
-       FROM action_motions am
-       JOIN action_sets act ON act.action_motion_id = am.id
-       WHERE am.user_id=? AND am.training_id=?
-       ORDER BY act.action_motion_id, act.data_order`,
-    ).bind(userId, trainingId),
+
+  const commonWeekStmts = [
     env.DB.prepare(
       `SELECT bl.body_part, bl.level, COUNT(*) AS n
        FROM session_body_load bl
@@ -100,20 +101,98 @@ export async function generateSessionDebrief(
          AND e.primary_muscles IS NOT NULL AND e.primary_muscles != '[]'
        GROUP BY e.primary_muscles`,
     ).bind(userId, weekStart),
-  ]);
+  ];
+
+  let batchRes: any[];
+  try {
+    batchRes = await env.DB.batch<any>([
+      env.DB.prepare(
+        `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
+                training_type_label, trainer, box_name, source,
+                cycle_id, cycle_day_index, cycle_round, post_feedback_json
+         FROM sessions WHERE user_id=? AND training_id=?`,
+      ).bind(userId, trainingId),
+      env.DB.prepare(
+        "SELECT body_part, level FROM session_body_load WHERE user_id=? AND training_id=?",
+      ).bind(userId, trainingId),
+      env.DB.prepare(
+        `SELECT am.id, am.motion_id, e.name AS motion_name, e.primary_muscles, e.category, e.unilateral,
+                m.module_name, lg.group_name, lg.disabled
+         FROM action_motions am
+         JOIN exercises e ON e.motion_id = am.motion_id
+         LEFT JOIN modules m ON m.id = am.module_id
+         LEFT JOIN load_groups lg ON lg.id = am.load_group_id
+         WHERE am.user_id=? AND am.training_id=?
+         ORDER BY am.data_order`,
+      ).bind(userId, trainingId),
+      env.DB.prepare(
+        `SELECT act.action_motion_id, act.data_order, act.required, act.alternate,
+                act.rm_kg, act.times, act.second, act.set_type, act.rir, act.technique_tag
+         FROM action_motions am
+         JOIN action_sets act ON act.action_motion_id = am.id
+         WHERE am.user_id=? AND am.training_id=?
+         ORDER BY act.action_motion_id, act.data_order`,
+      ).bind(userId, trainingId),
+      ...commonWeekStmts,
+      env.DB.prepare(
+        `SELECT id, name, split_label, train_days, rest_days, target_weekly_sets, round_count
+         FROM training_cycles
+         WHERE user_id=? AND status='active'
+         ORDER BY updated_at DESC LIMIT 1`,
+      ).bind(userId),
+    ]);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!/no such (table|column)/i.test(msg)) throw e;
+    batchRes = await env.DB.batch<any>([
+      env.DB.prepare(
+        `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
+                training_type_label, trainer, box_name, source
+         FROM sessions WHERE user_id=? AND training_id=?`,
+      ).bind(userId, trainingId),
+      env.DB.prepare(
+        "SELECT body_part, level FROM session_body_load WHERE user_id=? AND training_id=?",
+      ).bind(userId, trainingId),
+      env.DB.prepare(
+        `SELECT am.id, am.motion_id, e.name AS motion_name, e.primary_muscles, e.category, e.unilateral,
+                m.module_name, lg.group_name, lg.disabled
+         FROM action_motions am
+         JOIN exercises e ON e.motion_id = am.motion_id
+         LEFT JOIN modules m ON m.id = am.module_id
+         LEFT JOIN load_groups lg ON lg.id = am.load_group_id
+         WHERE am.user_id=? AND am.training_id=?
+         ORDER BY am.data_order`,
+      ).bind(userId, trainingId),
+      env.DB.prepare(
+        `SELECT act.action_motion_id, act.data_order, act.required, act.alternate,
+                act.rm_kg, act.times, act.second
+         FROM action_motions am
+         JOIN action_sets act ON act.action_motion_id = am.id
+         WHERE am.user_id=? AND am.training_id=?
+         ORDER BY act.action_motion_id, act.data_order`,
+      ).bind(userId, trainingId),
+      ...commonWeekStmts,
+    ]);
+  }
+
+  const [sessRes, bodyRows, actionRows, setRows, weekBLRows, weekAMRows, activeCycleRes] = batchRes;
 
   const s = sessRes.results?.[0];
   if (!s) return errorJson("not_found", 404);
 
-  const setsByAM = new Map<number, { rm_kg: number | null; times: number | null; second: number | null }[]>();
-  for (const r of (setRows.results || []) as { action_motion_id: number; rm_kg: number | null; times: number | null; second: number | null }[]) {
+  const setsByAM = new Map<number, any[]>();
+  for (const r of (setRows.results || []) as any[]) {
     if (!setsByAM.has(r.action_motion_id)) setsByAM.set(r.action_motion_id, []);
     setsByAM.get(r.action_motion_id)!.push(r);
   }
 
   let totalSets = 0;
+  let totalWorkingSets = 0;
+  let totalWarmupSets = 0;
   let totalReps = 0;
   let totalVolumeKg = 0;
+  const allWorkingRirs: number[] = [];
+  let nearFailureSets = 0;
   const hitPartKeys = new Set<PartKey>();
 
   for (const b of bodyRows.results || []) {
@@ -121,13 +200,36 @@ export async function generateSessionDebrief(
     if (k) hitPartKeys.add(k);
   }
 
-  const exercises: DebriefExercise[] = (actionRows.results || []).map((a) => {
+  const exercises: DebriefExercise[] = (actionRows.results || []).map((a: any) => {
     const list = setsByAM.get(a.id) || [];
     const muscles = parseJsonArray(a.primary_muscles);
     for (const m of muscles) {
       const k = bodyPartToKey(m);
       if (k) hitPartKeys.add(k);
     }
+
+    const norm = normalizeActionWorkingSets(list, {
+      unilateral: a.unilateral,
+      loadGroupDisabled: a.disabled,
+      source: s.source,
+      moduleName: a.module_name,
+      groupName: a.group_name,
+      exerciseName: a.motion_name,
+      category: a.category,
+    });
+
+    const exRirs: number[] = [];
+    for (const w of norm.workingRows) {
+      if (w.rir != null && Number.isFinite(Number(w.rir))) {
+        const rv = Number(w.rir);
+        exRirs.push(rv);
+        allWorkingRirs.push(rv);
+        if (rv <= 1) nearFailureSets++;
+      }
+    }
+    const exAvgRir = exRirs.length
+      ? Math.round((exRirs.reduce((acc, v) => acc + v, 0) / exRirs.length) * 10) / 10
+      : null;
 
     let maxKg = 0;
     let best1RM = 0;
@@ -139,6 +241,7 @@ export async function generateSessionDebrief(
       const kg = Number(st.rm_kg) || 0;
       const reps = Number(st.times) || 0;
       const sec = Number(st.second) || 0;
+      const rirTag = st.rir != null && Number.isFinite(Number(st.rir)) ? `@RIR${st.rir}` : "";
       if (kg > maxKg) maxKg = kg;
       if (kg > 0) {
         const e1rm = calcEstimated1RM(kg, reps || 1);
@@ -147,12 +250,14 @@ export async function generateSessionDebrief(
       if (kg > 0 && reps > 0) vol += kg * reps;
       repsSum += reps;
 
-      if (kg > 0 && reps > 0) parts.push(`${kg}kg×${reps}`);
-      else if (reps > 0) parts.push(`自重×${reps}`);
+      if (kg > 0 && reps > 0) parts.push(`${kg}kg×${reps}${rirTag}`);
+      else if (reps > 0) parts.push(`自重×${reps}${rirTag}`);
       else if (sec > 0) parts.push(`${sec}s`);
     }
 
     totalSets += list.length;
+    totalWorkingSets += norm.effectiveWorkingSets;
+    totalWarmupSets += norm.warmupSets;
     totalReps += repsSum;
     totalVolumeKg += vol;
 
@@ -160,6 +265,9 @@ export async function generateSessionDebrief(
       motion_id: a.motion_id,
       name: a.motion_name,
       sets_count: list.length,
+      working_sets: norm.effectiveWorkingSets,
+      warmup_sets: norm.warmupSets,
+      avg_rir: exAvgRir,
       total_reps: repsSum,
       max_kg: Math.round(maxKg * 10) / 10,
       e1rm_kg: Math.round(best1RM * 10) / 10,
@@ -168,6 +276,26 @@ export async function generateSessionDebrief(
       primary_muscles: muscles,
     };
   });
+
+  const avgRir = allWorkingRirs.length
+    ? Math.round((allWorkingRirs.reduce((acc, v) => acc + v, 0) / allWorkingRirs.length) * 10) / 10
+    : null;
+  const diminishingReturnsWarning = totalWorkingSets > 18;
+
+  const activeCycleRow = activeCycleRes?.results?.[0] ?? null;
+  const activeCycle = activeCycleRow
+    ? {
+        id: Number(activeCycleRow.id),
+        name: String(activeCycleRow.name),
+        split_label: typeof activeCycleRow.split_label === "string"
+          ? activeCycleRow.split_label
+          : `${activeCycleRow.train_days}练${activeCycleRow.rest_days}休`,
+        round_count: Number(activeCycleRow.round_count) || 0,
+        target_weekly_sets: activeCycleRow.target_weekly_sets != null ? Number(activeCycleRow.target_weekly_sets) : null,
+        session_day_index: s.cycle_day_index != null ? Number(s.cycle_day_index) : null,
+        session_round: s.cycle_round != null ? Number(s.cycle_round) : null,
+      }
+    : null;
 
   // 近 7 天部位负荷汇总
   const weekScore: Record<PartKey, number> = {
@@ -196,20 +324,38 @@ export async function generateSessionDebrief(
 
   // 组装给外部 Agent 深度复盘的完整 Markdown Prompt
   const exLines = exercises.length
-    ? exercises.map((e, i) =>
-        `${i + 1}. **${e.name}**（${e.sets_count}组${e.volume_kg > 0 ? ` · 容量 ${e.volume_kg}kg` : ""}${e.e1rm_kg > 0 ? ` · 估算1RM ${e.e1rm_kg}kg` : ""}）：${e.sets_summary}`,
-      ).join("\n")
+    ? exercises.map((e, i) => {
+        const typeStr = e.working_sets > 0
+          ? `正式 ${e.working_sets} 组${e.warmup_sets > 0 ? ` + 热身 ${e.warmup_sets} 组` : ""}`
+          : `热身/激活 ${e.warmup_sets || e.sets_count} 组`;
+        const rirStr = e.avg_rir !== null ? ` · 均RIR ${e.avg_rir}` : "";
+        return `${i + 1}. **${e.name}**（${typeStr}${rirStr}${e.volume_kg > 0 ? ` · 容量 ${e.volume_kg}kg` : ""}${e.e1rm_kg > 0 ? ` · 估算1RM ${e.e1rm_kg}kg` : ""}）：${e.sets_summary}`;
+      }).join("\n")
     : "（本次为团课或无逐组明细记录）";
 
   const weekLine = weeklyBalance.map((w) => `${w.label}:${w.value}`).join(" / ");
+  const rirLine = avgRir !== null
+    ? `记录 ${allWorkingRirs.length} 组 RIR，均值 ${avgRir}（其中 RIR ≤ 1 接近力竭 ${nearFailureSets} 组）`
+    : "本次未记录逐组 RIR";
+  const cycleContextLines = activeCycle
+    ? [
+        ``,
+        `## 当前活跃训练周期上下文`,
+        `- **周期名称**：${activeCycle.name}（${activeCycle.split_label || "自定义分化"}，当前第 ${activeCycle.session_round ?? (activeCycle.round_count + 1)} 轮${activeCycle.session_day_index ? ` · D${activeCycle.session_day_index}` : ""}）`,
+        `- **周期周目标正式组数**：${activeCycle.target_weekly_sets != null ? `${activeCycle.target_weekly_sets} 组/周` : "未设置"}`,
+      ]
+    : [];
+
   const exportPrompt = [
-    `请作为专业力量与体能教练，对我的本次健身训练做一次深度复盘，并给出下次训练的渐进超负荷与肌群平衡建议：`,
+    `请作为循证力量与自然健身教练，对我的本次训练做一次聚焦「有效正式组质量、RIR、边际收益与恢复」的深度复盘：`,
     ``,
     `## 本次训练概览`,
     `- **日期**：${s.date}`,
     `- **课程/计划**：${title}（${typeLabel}${s.trainer ? ` · 教练 ${s.trainer}` : ""}${s.box_name ? ` · ${s.box_name}` : ""}）`,
-    `- **核心数据**：共 ${exercises.length} 个动作 / ${totalSets} 组 / ${totalReps} 次 / 总容量 ${(totalVolumeKg / 1000).toFixed(2)} 吨（${Math.round(totalVolumeKg)} kg）`,
+    `- **核心数据**：共 ${exercises.length} 个动作 / **有效正式组 ${totalWorkingSets} 组**（剥离热身/恢复组 ${totalWarmupSets} 组，总计 ${totalSets} 组）/ ${totalReps} 次 / 总吨位 ${(totalVolumeKg / 1000).toFixed(2)} 吨（${Math.round(totalVolumeKg)} kg）`,
+    `- **强度与 RIR**：${rirLine}${diminishingReturnsWarning ? " ⚠️ 本次正式组 > 18 组，注意单次边际收益递减与后半程疲劳" : ""}`,
     `- **主要命中部位**：${hitParts.length ? hitParts.join("、") : (s.plan_part || "综合")}`,
+    ...cycleContextLines,
     ``,
     `## 逐动作明细`,
     exLines,
@@ -218,17 +364,19 @@ export async function generateSessionDebrief(
     `- ${weekLine}`,
     ``,
     `## 请帮我分析`,
-    `1. **容量与强度评估**：本次训练量、动作顺序和负重区间是否合理？`,
-    `2. **肌群平衡**：结合近 7 天负荷，哪些部位偏弱或存在过度疲劳风险？`,
-    `3. **渐进超负荷建议**：针对核心动作，下一次训练建议如何调整重量或次数？`,
-    `4. **恢复与下次课建议**：未来 48-72 小时建议重点练什么部位、注意哪些恢复事项？`,
+    `1. **有效正式组与单次容量上限**：剥离热身组后，本次有效刺激是否落在高质量区间（≤18组）？后半程是否存在垃圾容量风险？`,
+    `2. **RIR 与机械张力质量**：结合 RIR 分布与估算 1RM，哪些核心动作下次已具备双进展（加次或加重）条件？`,
+    `3. **周期衔接与肌群平衡**：结合当前周期分化与近 7 天负荷，未来 48–72 小时如何衔接下一训练日并保护肌腱关节恢复？`,
   ].join("\n");
 
   // 调用 Workers AI (Qwen3) 生成简短练后点评（失败时自动降级为规则点评）
   let aiComment = "";
   try {
-    const sys = "你是专业健身教练。请根据用户的单次训练数据和近7天肌群负荷，用简洁中文输出3条简短复盘点评（每条1句话，总字数不超过180字）：1) 容量与强度亮点；2) 肌群平衡观察；3) 恢复与下次建议。不要输出思考过程。";
-    const userMsg = `日期:${s.date} 课型:${typeLabel} 标题:${title}\n总计:${exercises.length}动作/${totalSets}组/容量${Math.round(totalVolumeKg)}kg\n命中部位:${hitParts.join("、") || "综合"}\n近7天负荷:${weekLine}\n动作:\n${exLines.slice(0, 1200)}`;
+    const sys = "你是自然健身循证教练。请根据本次有效正式组数（已剥离热身组）、RIR、当前周期上下文与近7天负荷，用简洁中文输出3条简短复盘点评（每条1句话，总字数不超过200字）：1) 有效容量与RIR质量；2) 周期/肌群平衡观察；3) 恢复与下次双进展建议。不要输出思考过程。";
+    const cycleSnippet = activeCycle
+      ? `\n当前周期:${activeCycle.name}(${activeCycle.split_label},周目标${activeCycle.target_weekly_sets ?? "-"}组,第${activeCycle.session_round ?? (activeCycle.round_count + 1)}轮)`
+      : "";
+    const userMsg = `日期:${s.date} 课型:${typeLabel} 标题:${title}\n有效正式组:${totalWorkingSets}组(热身${totalWarmupSets}组)/容量${Math.round(totalVolumeKg)}kg\nRIR:${rirLine}\n命中部位:${hitParts.join("、") || "综合"}${cycleSnippet}\n近7天负荷:${weekLine}\n动作:\n${exLines.slice(0, 1200)}`;
     const resp = await env.AI.run(DEBRIEF_MODEL, {
       messages: [
         { role: "system", content: sys },
@@ -244,10 +392,15 @@ export async function generateSessionDebrief(
 
   if (!aiComment) {
     const weak = [...weeklyBalance].sort((a, b) => a.value - b.value).slice(0, 2).map((x) => x.label);
+    const rirSnippet = avgRir !== null ? `，平均 RIR ${avgRir}` : "";
+    const capWarn = diminishingReturnsWarning ? "（已超 18 组软上限，留意后半程收益递减）" : "（落在高质量容量区间）";
+    const cycleSnippet = activeCycle
+      ? ` 当前周期「${activeCycle.name}」（${activeCycle.split_label}）稳步推进中。`
+      : "";
     aiComment = [
-      `• **容量汇总**：本次完成 ${exercises.length} 个动作、${totalSets} 组，总容量 ${(totalVolumeKg / 1000).toFixed(2)}t，重点刺激了 ${hitParts.join("、") || "综合肌群"}。`,
-      `• **肌群平衡**：近 7 天中 **${weak.join("、")}** 负荷相对偏低，下次排训可优先补齐。`,
-      `• **恢复建议**：目标肌群建议预留 48 小时恢复，下一次同类动作可尝试在保持标准轨迹前提下小幅加重或加 1-2 次。`,
+      `• **容量汇总**：本次完成 ${exercises.length} 个动作，**有效正式组 ${totalWorkingSets} 组**（另含热身 ${totalWarmupSets} 组，总计 ${totalSets} 组${rirSnippet}）${capWarn}，总容量 ${(totalVolumeKg / 1000).toFixed(2)}t。`,
+      `• **肌群平衡**：重点刺激了 ${hitParts.join("、") || "综合肌群"}；近 7 天中 **${weak.join("、")}** 负荷相对偏低，后续可按周期矩阵补齐。${cycleSnippet}`,
+      `• **恢复与双进展**：休息与恢复同样是增肌的一部分，目标肌群建议预留 48 小时恢复，下次同类核心动作达目标次数上限且 RIR 稳定后再小幅加重。`,
     ].join("\n");
   }
 
@@ -261,9 +414,19 @@ export async function generateSessionDebrief(
     metrics: {
       exercise_count: exercises.length,
       total_sets: totalSets,
+      working_sets: totalWorkingSets,
+      warmup_sets: totalWarmupSets,
+      avg_rir: avgRir,
+      diminishing_returns_warning: diminishingReturnsWarning,
       total_reps: totalReps,
       total_volume_kg: Math.round(totalVolumeKg),
     },
+    rir_summary: {
+      recorded_sets: allWorkingRirs.length,
+      avg_rir: avgRir,
+      near_failure_sets: nearFailureSets,
+    },
+    active_cycle: activeCycle,
     hit_parts: hitParts,
     weekly_balance: weeklyBalance,
     exercises,

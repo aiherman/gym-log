@@ -2,23 +2,26 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Icon } from "../components/Icon";
 import type { PlanRow, WorkoutPlanDetail } from "../types";
+import { CycleWorkspace } from "./CycleWorkspace";
 import { PlanRunner } from "./PlanRunner";
 import { MySharesPane, SquarePane } from "./SquareShares";
 
-type Tab = "mine" | "square" | "shared";
+type Tab = "cycle" | "mine" | "square" | "shared";
 
 export default function PlansView() {
-  const [tab, setTab] = useState<Tab>("mine");
+  const [tab, setTab] = useState<Tab>("cycle");
 
   return (
     <>
       <div className="seg" style={{ marginTop: 22 }}>
+        <button className={tab === "cycle" ? "on" : ""} onClick={() => setTab("cycle")}>当前周期</button>
         <button className={tab === "mine" ? "on" : ""} onClick={() => setTab("mine")}>我的计划</button>
         <button className={tab === "square" ? "on" : ""} onClick={() => setTab("square")}>广场</button>
         <button className={tab === "shared" ? "on" : ""} onClick={() => setTab("shared")}>我分享的</button>
       </div>
 
       <div className="pane">
+        {tab === "cycle" && <CycleWorkspace />}
         {tab === "mine" && <MinePlans />}
         {tab === "square" && <SquarePane />}
         {tab === "shared" && <MySharesPane />}
