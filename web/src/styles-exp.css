@@ -1524,3 +1524,150 @@
     padding: 14px;
   }
 }
+
+
+/* ============ 就绪度与打卡融合条 + 分享海报生成 ============ */
+.gh-checkin-bar {
+  margin-top: 14px;
+  padding: 11px 13px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text, #F4F5F7);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.gh-checkin-bar:hover {
+  border-color: rgba(205, 255, 87, 0.38);
+  background: rgba(205, 255, 87, 0.05);
+}
+
+.gh-checkin-bar.is-done {
+  border-color: rgba(205, 255, 87, 0.24);
+  background: rgba(205, 255, 87, 0.04);
+}
+
+.gh-checkin-bar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #F4F5F7);
+}
+
+.gh-checkin-bar-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-2, #A0A5B5);
+}
+
+.gh-fitbit-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(205, 255, 87, 0.14);
+  color: var(--accent, #CDFF57);
+  border: 1px solid rgba(205, 255, 87, 0.3);
+  vertical-align: middle;
+}
+
+.gh-share-dialog {
+  max-width: 520px;
+  width: min(520px, calc(100vw - 24px));
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.gh-share-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--surface-2, #1A1B22);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 12px;
+}
+
+.gh-share-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-2, #A0A5B5);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.gh-share-tab.is-active {
+  background: var(--accent, #CDFF57);
+  color: #0A0A0C;
+}
+
+.gh-poster-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.gh-poster-preview {
+  background: #070709;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 10px;
+  min-height: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gh-poster-img {
+  display: block;
+  width: 100%;
+  max-height: 54vh;
+  object-fit: contain;
+  border-radius: 10px;
+  user-select: none;
+  -webkit-touch-callout: default;
+}
+
+.gh-poster-tip {
+  margin-top: 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-2, #A0A5B5);
+}
+
+.gh-poster-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+}
+
+.gh-poster-actions .btn-p,
+.gh-poster-actions .btn-g {
+  flex: 1;
+  height: 42px;
+  font-size: 13.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
+}

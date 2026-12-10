@@ -207,6 +207,7 @@ function createPersistentStage(): PersistentBodyStage {
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
     alpha: true,
+    preserveDrawingBuffer: true,
     powerPreference: "high-performance",
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -455,6 +456,175 @@ function acquirePersistentStage(): PersistentBodyStage {
     sharedStage = createPersistentStage();
   }
   return sharedStage;
+}
+
+export interface BodyMap3DSnapshotResult {
+  front: HTMLCanvasElement;
+  back: HTMLCanvasElement;
+  primaryLabels: string[];
+  secondaryLabels: string[];
+}
+
+function suggestGroupSnapshotLabel(labelZh: string): string {
+  return labelZh.replace(/（.*?）/g, "").trim();
+}
+
+export async function renderBodyMap3DSnapshots(opts: {
+  muscles: Record<string, Muscle3DStat>;
+  mode: "session" | "recovery";
+  width?: number;
+  height?: number;
+}): Promise<BodyMap3DSnapshotResult | null> {
+  if (!canUseWebGL()) return null;
+  const stage = acquirePersistentStage();
+  await stage.loadPromise;
+  if (stage.loadState !== "ready" || !stage.model) return null;
+
+  const w = opts.width ?? 420;
+  const h = opts.height ?? 680;
+  const prevPixelRatio = stage.renderer.getPixelRatio();
+  const prevSize = new THREE.Vector2();
+  stage.renderer.getSize(prevSize);
+  const prevAspect = stage.camera.aspect;
+  const prevCamPos = stage.camera.position.clone();
+  const prevTarget = stage.controls.target.clone();
+  const prevAutoRotate = stage.controls.autoRotate;
+  const prevUnboundOpacity = stage.unboundMaterial.opacity;
+
+  const savedGroups = new Map<
+    string,
+    {
+      color: THREE.Color;
+      emissive: THREE.Color;
+      emissiveIntensity: number;
+      opacity: number;
+      vis: boolean[];
+    }
+  >();
+
+  for (const [id, group] of stage.muscleGroups.entries()) {
+    savedGroups.set(id, {
+      color: group.material.color.clone(),
+      emissive: group.material.emissive.clone(),
+      emissiveIntensity: group.material.emissiveIntensity,
+      opacity: group.material.opacity,
+      vis: group.meshes.map((m) => m.visible),
+    });
+  }
+
+  let maxVolume = 1;
+  for (const stat of Object.values(opts.muscles)) {
+    if (stat.volume_7d > maxVolume) maxVolume = stat.volume_7d;
+  }
+
+  const primaryLabels: string[] = [];
+  const secondaryLabels: string[] = [];
+  const seenPrimary = new Set<string>();
+  const seenSecondary = new Set<string>();
+
+  try {
+    stage.unboundMaterial.opacity = 0.2;
+    for (const [muscleId, group] of stage.muscleGroups.entries()) {
+      const stat = opts.muscles[muscleId];
+      const showMesh = group.displayMode !== "professional";
+      for (const mesh of group.meshes) {
+        mesh.visible = showMesh;
+      }
+
+      let opacity = 0.5;
+      let emissiveIntensity = 0.05;
+      if (opts.mode === "session") {
+        const days = stat?.days_since ?? 999;
+        if (days === 0) {
+          TMP_COLOR.setHex(0xff5a5a);
+          opacity = 0.95;
+          emissiveIntensity = 0.24;
+        } else if (days <= 2) {
+          TMP_COLOR.setHex(0xf5a623);
+          opacity = 0.82;
+          emissiveIntensity = 0.14;
+        } else {
+          TMP_COLOR.setHex(0x3b4252);
+          opacity = 0.48;
+          emissiveIntensity = 0.03;
+        }
+      } else {
+        const cRes = computeMuscleColor("recovery", stat, maxVolume, TMP_COLOR);
+        opacity = group.coverage === "partial" ? Math.min(cRes.opacity, 0.66) : cRes.opacity;
+        emissiveIntensity = 0.09;
+      }
+
+      group.material.color.copy(TMP_COLOR);
+      group.material.emissive.copy(TMP_COLOR);
+      group.material.emissiveIntensity = emissiveIntensity;
+      group.material.opacity = opacity;
+
+      const labelZh = stage.contract?.muscles[muscleId]?.label_zh;
+      if (labelZh && stat) {
+        const cleanLabel = suggestGroupSnapshotLabel(labelZh);
+        if (stat.days_since === 0 && !seenPrimary.has(cleanLabel)) {
+          seenPrimary.add(cleanLabel);
+          primaryLabels.push(cleanLabel);
+        } else if (stat.days_since > 0 && stat.days_since <= 2 && !seenSecondary.has(cleanLabel)) {
+          seenSecondary.add(cleanLabel);
+          secondaryLabels.push(cleanLabel);
+        }
+      }
+    }
+
+    stage.renderer.setPixelRatio(1);
+    stage.renderer.setSize(w, h, false);
+    stage.camera.aspect = w / h;
+    stage.camera.updateProjectionMatrix();
+    stage.controls.autoRotate = false;
+    stage.controls.target.set(0, 0.05, 0);
+
+    const captureSide = (zPos: number): HTMLCanvasElement => {
+      stage.camera.position.set(0, 0.1, zPos);
+      stage.camera.lookAt(0, 0.05, 0);
+      stage.camera.updateMatrixWorld();
+      stage.renderer.render(stage.scene, stage.camera);
+
+      const out = document.createElement("canvas");
+      out.width = w;
+      out.height = h;
+      const ctx = out.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(stage.renderer.domElement, 0, 0, w, h);
+      }
+      return out;
+    };
+
+    const front = captureSide(5.7);
+    const back = captureSide(-5.7);
+    return { front, back, primaryLabels, secondaryLabels };
+  } finally {
+    stage.unboundMaterial.opacity = prevUnboundOpacity;
+    for (const [id, saved] of savedGroups.entries()) {
+      const group = stage.muscleGroups.get(id);
+      if (!group) continue;
+      group.material.color.copy(saved.color);
+      group.material.emissive.copy(saved.emissive);
+      group.material.emissiveIntensity = saved.emissiveIntensity;
+      group.material.opacity = saved.opacity;
+      group.meshes.forEach((m, idx) => {
+        if (saved.vis[idx] !== undefined) m.visible = saved.vis[idx];
+      });
+    }
+    stage.renderer.setPixelRatio(prevPixelRatio);
+    if (prevSize.x > 0 && prevSize.y > 0) {
+      stage.renderer.setSize(prevSize.x, prevSize.y, false);
+    }
+    stage.camera.aspect = prevAspect;
+    stage.camera.position.copy(prevCamPos);
+    stage.controls.target.copy(prevTarget);
+    stage.controls.autoRotate = prevAutoRotate;
+    stage.camera.updateProjectionMatrix();
+    stage.camera.lookAt(stage.controls.target);
+    if (stage.renderer.domElement.isConnected) {
+      stage.renderer.render(stage.scene, stage.camera);
+    }
+  }
 }
 
 export function BodyMap3D({ muscles, onTrainPart, onFallback2D }: BodyMap3DProps) {

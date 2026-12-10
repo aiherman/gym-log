@@ -189,6 +189,7 @@ export interface Exercise {
 export interface SessionSummary {
   training_id: number;
   start_time: string;
+  end_time?: string | null;
   date: string;
   box_name: string | null;
   class_name: string | null;

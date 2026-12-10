@@ -3,7 +3,7 @@ import { api } from "../api";
 import { cachedApi, getCached, invalidateCache } from "../cache";
 import { BodyMap } from "../components/BodyMap";
 import type { Muscle3DStat } from "../components/BodyMap3D";
-import { HealthReadinessCard } from "../components/HealthReadinessCard";
+import { HealthReadinessCard, type ReadinessApiResponse } from "../components/HealthReadinessCard";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import "../styles-exp.css";
@@ -133,6 +133,7 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
   const [todayLog, setTodayLog] = useState<RecoveryLog | null>(null);
   const [checkinChecked, setCheckinChecked] = useState(false);
   const [showCheckin, setShowCheckin] = useState(false);
+  const [readiness, setReadiness] = useState<ReadinessApiResponse | null>(null);
 
   const loadOverview = useCallback((force = false) => {
     return cachedApi<CCOverview>("/api/cc/overview", { ttlMs: 60_000, force })
@@ -200,6 +201,17 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
   const { pools: pools7d, totalWorkingSets: workingSets7d } = normalizePools7d(rawPools7d);
   const todayLogged = Boolean(todayLog || recovery7d?.today_logged);
   const nav = (p: string) => (onNavigate ? onNavigate(p) : (location.hash = p));
+  const fitbitTodaySleep =
+    readiness &&
+    !readiness.is_fallback_yesterday &&
+    readiness.date === brief.today &&
+    readiness.metrics?.sleep?.totalMin &&
+    readiness.metrics.sleep.totalMin > 0
+      ? {
+          hours: Math.round((readiness.metrics.sleep.totalMin / 60) * 10) / 10,
+          efficiencyPct: readiness.metrics.sleep.efficiencyPct ?? null,
+        }
+      : null;
 
   return (
     <>
@@ -213,33 +225,40 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
         onOpenCheckin={() => setShowCheckin(true)}
       />
 
-      {/* ============ 今日生理就绪度（Fitbit Air） ============ */}
-      <HealthReadinessCard />
+      {/* ============ 今日生理就绪度（Fitbit Air，含融合打卡入口） ============ */}
+      <HealthReadinessCard
+        checkinChecked={checkinChecked}
+        todayLog={todayLog}
+        todayLogged={todayLogged}
+        onOpenCheckin={() => setShowCheckin(true)}
+        onReadinessLoaded={setReadiness}
+      />
 
-      {/* ============ 10 秒恢复打卡条 ============ */}
-      {checkinChecked && !todayLogged ? (
-        <button type="button" className="exp-checkin-cta" onClick={() => setShowCheckin(true)}>
-          <div>
-            <div className="exp-checkin-cta-title">🌙 10 秒今日恢复打卡</div>
-            <div className="exp-checkin-cta-sub">记录睡眠、压力、疲劳与关节状态，帮周期保持最佳恢复节奏</div>
-          </div>
-          <span className="exp-pill rir">去打卡 →</span>
-        </button>
-      ) : todayLogged ? (
-        <button type="button" className="exp-checkin-done" onClick={() => setShowCheckin(true)}>
-          <span>
-            <b style={{ color: "var(--accent)" }}>✓ 今日恢复已打卡</b>
-            {todayLog && (
-              <span className="num" style={{ marginLeft: 8, color: "var(--text-3)" }}>
-                {todayLog.sleep_hours != null ? `睡眠 ${todayLog.sleep_hours}h` : ""}
-                {todayLog.fatigue_level != null ? ` · 疲劳 ${todayLog.fatigue_level}/5` : ""}
-                {todayLog.stress_level != null ? ` · 压力 ${todayLog.stress_level}/5` : ""}
-              </span>
-            )}
-          </span>
-          <span style={{ fontSize: 11, color: "var(--text-3)" }}>更新</span>
-        </button>
-      ) : null}
+      {/* ============ 10 秒恢复打卡条（无 Fitbit 数据时的降级独立入口） ============ */}
+      {!readiness &&
+        (checkinChecked && !todayLogged ? (
+          <button type="button" className="exp-checkin-cta" onClick={() => setShowCheckin(true)}>
+            <div>
+              <div className="exp-checkin-cta-title">🌙 10 秒今日恢复打卡</div>
+              <div className="exp-checkin-cta-sub">记录睡眠、压力、疲劳与关节状态，帮周期保持最佳恢复节奏</div>
+            </div>
+            <span className="exp-pill rir">去打卡 →</span>
+          </button>
+        ) : todayLogged ? (
+          <button type="button" className="exp-checkin-done" onClick={() => setShowCheckin(true)}>
+            <span>
+              <b style={{ color: "var(--accent)" }}>✓ 今日恢复已打卡</b>
+              {todayLog && (
+                <span className="num" style={{ marginLeft: 8, color: "var(--text-3)" }}>
+                  {todayLog.sleep_hours != null ? `睡眠 ${todayLog.sleep_hours}h` : ""}
+                  {todayLog.fatigue_level != null ? ` · 疲劳 ${todayLog.fatigue_level}/5` : ""}
+                  {todayLog.stress_level != null ? ` · 压力 ${todayLog.stress_level}/5` : ""}
+                </span>
+              )}
+            </span>
+            <span style={{ fontSize: 11, color: "var(--text-3)" }}>更新</span>
+          </button>
+        ) : null)}
 
       {/* ============ 本周报 ============ */}
       <WeeklyBlock
@@ -266,6 +285,7 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
         <RecoveryCheckinModal
           today={brief.today}
           initial={todayLog}
+          fitbitSleep={fitbitTodaySleep}
           onClose={() => setShowCheckin(false)}
           onSaved={(saved) => {
             setTodayLog(saved);
@@ -456,21 +476,37 @@ function HeroBriefing({
 // ---------- Inline 10s Recovery Check-in Modal ----------
 const CHECKIN_JOINTS = ["肩", "肘", "腕", "腰", "膝", "踝"] as const;
 
+function suggestQualityFromEfficiency(eff: number | null | undefined): number {
+  if (eff == null || !Number.isFinite(eff)) return 4;
+  if (eff >= 92) return 5;
+  if (eff >= 85) return 4;
+  if (eff >= 75) return 3;
+  return 2;
+}
+
 function RecoveryCheckinModal({
   today,
   initial,
+  fitbitSleep,
   onClose,
   onSaved,
 }: {
   today: string;
   initial: RecoveryLog | null;
+  fitbitSleep?: { hours: number; efficiencyPct: number | null } | null;
   onClose: () => void;
   onSaved: (log: RecoveryLog) => void;
 }) {
-  const [sleepHours, setSleepHours] = useState<string>(
-    initial?.sleep_hours != null ? String(initial.sleep_hours) : "7.5",
-  );
-  const [sleepQuality, setSleepQuality] = useState<number>(initial?.sleep_quality ?? 4);
+  const [sleepHours, setSleepHours] = useState<string>(() => {
+    if (initial?.sleep_hours != null) return String(initial.sleep_hours);
+    if (fitbitSleep) return String(fitbitSleep.hours);
+    return "7.5";
+  });
+  const [sleepQuality, setSleepQuality] = useState<number>(() => {
+    if (initial?.sleep_quality != null) return initial.sleep_quality;
+    if (fitbitSleep) return suggestQualityFromEfficiency(fitbitSleep.efficiencyPct);
+    return 4;
+  });
   const [stressLevel, setStressLevel] = useState<number>(initial?.stress_level ?? 2);
   const [fatigueLevel, setFatigueLevel] = useState<number>(initial?.fatigue_level ?? 2);
   const [bodyweight, setBodyweight] = useState<string>(
@@ -541,8 +577,15 @@ function RecoveryCheckinModal({
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div className="exp-fb-row">
           <div className="exp-fb-label">
-            <b>昨晚睡眠时长（小时）</b>
-            <span>快捷点选或微调</span>
+            <b>
+              昨晚睡眠时长（小时）
+              {fitbitSleep && <span className="gh-fitbit-tag">已同步 Fitbit Air</span>}
+            </b>
+            <span>
+              {fitbitSleep
+                ? `Fitbit 记录 ${fitbitSleep.hours}h${fitbitSleep.efficiencyPct != null ? ` · 效率 ${Math.round(fitbitSleep.efficiencyPct)}%` : ""}，可按体感微调`
+                : "快捷点选或微调"}
+            </span>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
             {["6", "7", "7.5", "8", "8.5"].map((h) => (
@@ -555,6 +598,15 @@ function RecoveryCheckinModal({
                 {h}h
               </button>
             ))}
+            {fitbitSleep && sleepHours !== String(fitbitSleep.hours) && (
+              <button
+                type="button"
+                className="exp-joint-chip num"
+                onClick={() => setSleepHours(String(fitbitSleep.hours))}
+              >
+                填入 Fitbit {fitbitSleep.hours}h
+              </button>
+            )}
             <input
               type="number"
               step="0.5"

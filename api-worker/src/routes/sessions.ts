@@ -4,6 +4,7 @@
 import { invalidateUserAnalyticsCache } from "../lib/analytics-cache";
 import { batchChunked } from "../lib/db";
 import { errorJson, json, parseIntSafe, readJsonBody, safeJson } from "../lib/http";
+import { buildSessionMuscles3D } from "../lib/muscle-3d";
 import type { RouteContext, Router } from "../lib/router";
 import { classifyEffectiveSetType } from "../lib/volume-engine";
 import { generateSessionDebrief } from "../services/debrief";
@@ -209,7 +210,8 @@ async function sessionDetail({ env, targetUserId, params }: RouteContext): Promi
     ).bind(userId, tid),
     env.DB.prepare(
       `SELECT am.id, am.module_id, am.load_group_id, am.data_order, am.motion_id, am.max_rm_kg, am.max_reps, am.first_set_interval,
-              e.name AS motion_name, e.image AS motion_image, e.unit, e.category, e.unilateral
+              e.name AS motion_name, e.image AS motion_image, e.unit, e.category, e.unilateral,
+              e.primary_muscles, e.secondary_muscles
        FROM action_motions am JOIN exercises e ON e.motion_id = am.motion_id
        WHERE am.user_id=? AND am.training_id=?
        ORDER BY am.data_order`,
@@ -320,9 +322,28 @@ async function sessionDetail({ env, targetUserId, params }: RouteContext): Promi
     load_groups: lgsByModule.get(m.id) || [],
   }));
 
+  const allActionRows = (actions.results || []).map((a: any) => {
+    const amSets = setsByAM.get(a.id) || [];
+    const workingSets = amSets.filter((st: any) => st.set_type !== "warmup").length;
+    return {
+      primary_muscles: (a.primary_muscles ?? null) as string | null,
+      secondary_muscles: (a.secondary_muscles ?? null) as string | null,
+      motion_name: (a.motion_name ?? null) as string | null,
+      working_sets: workingSets,
+    };
+  });
+  const activeActionRows = allActionRows.filter((r: any) => r.working_sets > 0);
+  const muscles3d = buildSessionMuscles3D({
+    date: String(s.date || ""),
+    actionRows: activeActionRows.length > 0 ? activeActionRows : allActionRows,
+    bodyLoadRows: (body.results || []) as Array<{ body_part: string; level: string }>,
+    planPart: s.plan_part ?? null,
+  });
+
   return json({
     session: sessionOut,
     body_load: body.results || [],
     modules: modsOut,
+    muscles_3d: muscles3d,
   });
 }

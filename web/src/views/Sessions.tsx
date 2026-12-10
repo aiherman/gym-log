@@ -5,6 +5,7 @@ import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import { WorkoutHrCard } from "../components/WorkoutHrCard";
+import { WorkoutShareDialog } from "../components/WorkoutShareDialog";
 import "../styles-exp.css";
 import type { SessionSummary, SetType } from "../types";
 
@@ -433,8 +434,9 @@ function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }
       ))}
 
       {showShare && (
-        <ShareDialog
+        <WorkoutShareDialog
           session={s}
+          detail={d}
           onClose={() => setShowShare(false)}
           onDone={(id) => {
             setShowShare(false);
@@ -443,91 +445,5 @@ function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }
         />
       )}
     </Modal>
-  );
-}
-
-function ShareDialog({
-  session,
-  onClose,
-  onDone,
-}: {
-  session: SessionSummary;
-  onClose: () => void;
-  onDone: (id: number) => void;
-}) {
-  const defaultTitle = session.plan_title || session.class_name || "";
-  const [title, setTitle] = useState(defaultTitle.slice(0, 100));
-  const [desc, setDesc] = useState("");
-  const [posting, setPosting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const isPT = session.training_type_label === "私教";
-  const isSelf = session.training_type_label === "自训";
-  const label = isPT ? "私教课" : isSelf ? "自训记录" : "团课";
-  const canCopy = isPT || isSelf;
-
-  const submit = async () => {
-    if (!title.trim()) {
-      setError("标题不能为空");
-      return;
-    }
-    setPosting(true);
-    setError(null);
-    try {
-      const r = await api<{ id: number }>("/api/shares", {
-        method: "POST",
-        body: JSON.stringify({
-          training_id: session.training_id,
-          title: title.trim(),
-          description: desc.trim() || null,
-        }),
-      });
-      invalidateCache("/api/shares");
-      onDone(r.id);
-    } catch (e: any) {
-      setError(e?.data?.message || e?.data?.error || e?.message || "发布失败");
-    } finally {
-      setPosting(false);
-    }
-  };
-
-  return (
-    <div className="share-mask" onClick={onClose}>
-      <div className="share-dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="share-head">
-          <b>分享这节{label}</b>
-          <button className="share-close" onClick={onClose}>×</button>
-        </div>
-        <div style={{ fontSize: 12, color: "var(--text-3)", marginBottom: 14, lineHeight: 1.6 }}>
-          {canCopy
-            ? "分享后，广场里的其他用户可以把这节课的动作抄进自己的计划下次练。"
-            : "团课无动作详情，分享出去主要用于推荐 — 别人能看到店、教练、次数。"}
-        </div>
-
-        <label style={{ display: "block", marginBottom: 10 }}>
-          <div style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 6, letterSpacing: ".08em" }}>标题</div>
-          <input className="auth-input" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 100))} maxLength={100} />
-        </label>
-        <label style={{ display: "block", marginBottom: 12 }}>
-          <div style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 6, letterSpacing: ".08em" }}>推荐语（选填 · 最多 200 字）</div>
-          <textarea
-            className="auth-input"
-            value={desc}
-            onChange={(e) => setDesc(e.target.value.slice(0, 200))}
-            maxLength={200}
-            rows={3}
-            style={{ minHeight: 68, resize: "vertical", fontFamily: "inherit" }}
-            placeholder={canCopy ? "比如：练完两条腿走不动路，但很爽！" : "比如：这个教练带节奏很燃，强推！"}
-          />
-        </label>
-
-        {error && <div className="err" style={{ marginBottom: 10 }}>{error}</div>}
-
-        <button className="btn-p" style={{ height: 44, fontSize: 14 }} onClick={submit} disabled={posting}>
-          <Icon name="share" size={16} />
-          {posting ? "发布中…" : "发布到广场"}
-        </button>
-      </div>
-    </div>
   );
 }

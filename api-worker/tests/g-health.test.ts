@@ -7,6 +7,7 @@ import type { D1Database, D1PreparedStatement, D1Result, Env, ExecutionContext, 
 import { buildRouter } from "../src/index";
 import { dateOffsetBjt, todayBjt } from "../src/lib/date";
 import { clearAuthCache, type AuthUser } from "../src/lib/middleware";
+import { buildSessionMuscles3D } from "../src/lib/muscle-3d";
 import { generateSessionDebrief } from "../src/services/debrief";
 import { addMinutesBjt, canAccessPersonalHealth, normalizeBjtTimestamp } from "../src/services/g-health";
 
@@ -611,4 +612,92 @@ test("generateSessionDebrief injects Fitbit HR into export_prompt, Qwen3 prompt,
   assert.equal(respUnconf.status, 200);
   const bodyUnconf = await respUnconf.json() as any;
   assert.equal(bodyUnconf.heart_rate, undefined);
+});
+
+test("buildSessionMuscles3D separates primary vs secondary muscles and falls back cleanly for body_load / plan_part", () => {
+  // 1. Primary + secondary action mapping
+  const m1 = buildSessionMuscles3D({
+    date: "2026-12-07",
+    actionRows: [
+      {
+        primary_muscles: '["胸大肌"]',
+        secondary_muscles: '["肱三头肌","三角肌前束"]',
+        motion_name: "杠铃卧推",
+        working_sets: 4,
+      },
+    ],
+    bodyLoadRows: [],
+  });
+  assert.equal(m1.pec_major_mid?.days_since, 0);
+  assert.equal(m1.pec_major_upper?.days_since, 0);
+  assert.equal(m1.pec_major_mid?.volume_7d, 8);
+  assert.equal(m1.triceps_lateral_head?.days_since, 2);
+  assert.equal(m1.deltoid_anterior?.days_since, 2);
+  assert.deepEqual(m1.pec_major_mid?.recent_exercises, ["杠铃卧推"]);
+
+  // 2. Group class body_load fallback
+  const m2 = buildSessionMuscles3D({
+    date: "2026-12-08",
+    actionRows: [],
+    bodyLoadRows: [
+      { body_part: "臀部", level: "high" },
+      { body_part: "核心", level: "mid" },
+    ],
+  });
+  assert.equal(m2.gluteus_maximus?.days_since, 0);
+  assert.equal(m2.rectus_abdominis_upper?.days_since, 2);
+
+  // 3. plan_part fallback when both actions and body_load are empty
+  const m3 = buildSessionMuscles3D({
+    date: "2026-12-08",
+    actionRows: [],
+    bodyLoadRows: [],
+    planPart: "背、手臂",
+  });
+  assert.equal(m3.latissimus_dorsi?.days_since, 0);
+  assert.equal(m3.biceps_long_head?.days_since, 0);
+});
+
+test("GET /api/sessions/:id returns single-session muscles_3d for both detailed workouts and group classes", async () => {
+  clearAuthCache();
+  const { rawDb, db } = createSqliteD1();
+  const { adminToken } = seedUsersAndSessions(rawDb);
+  rawDb.prepare("INSERT INTO session_body_load (user_id, training_id, body_part, level) VALUES ('u_admin', 102, '大腿', 'high')").run();
+  rawDb.prepare("UPDATE sessions SET plan_part='腿部' WHERE user_id='u_admin' AND training_id=102").run();
+
+  const router = buildRouter();
+  const env: Env = {
+    DB: db,
+    AI: { run: async () => ({}) },
+    SMC_TOKEN_KEY: "",
+    ADMIN_EMAIL: "admin@example.com",
+  };
+
+  // Detailed session 101 (Squat -> primary quads & glutes, secondary erector spinae)
+  const r1 = await router.handle(
+    new Request("https://api.example.com/api/sessions/101", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(r1.status, 200);
+  const b1 = await r1.json() as any;
+  assert.ok(b1.muscles_3d);
+  assert.equal(b1.muscles_3d.rectus_femoris?.days_since, 0);
+  assert.equal(b1.muscles_3d.gluteus_maximus?.days_since, 0);
+  assert.equal(b1.muscles_3d.erector_spinae_lower?.days_since, 2);
+
+  // Group class 102 (no actions, falls back to body_load / plan_part)
+  const r2 = await router.handle(
+    new Request("https://api.example.com/api/sessions/102", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(r2.status, 200);
+  const b2 = await r2.json() as any;
+  assert.ok(b2.muscles_3d);
+  assert.equal(b2.muscles_3d.rectus_femoris?.days_since, 0);
 });

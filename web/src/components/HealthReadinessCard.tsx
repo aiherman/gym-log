@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { getAsUser } from "../api";
 import { cachedApi } from "../cache";
+import type { RecoveryLog } from "../types";
 
-interface ReadinessApiResponse {
+export interface ReadinessApiResponse {
   available: boolean;
   reason?: string;
   is_fallback_yesterday?: boolean;
@@ -47,6 +48,14 @@ interface ReadinessApiResponse {
     hrvDeltaPct: number | null;
     sleepDeltaMin: number | null;
   };
+}
+
+export interface HealthReadinessCardProps {
+  checkinChecked?: boolean;
+  todayLog?: RecoveryLog | null;
+  todayLogged?: boolean;
+  onOpenCheckin?: () => void;
+  onReadinessLoaded?: (data: ReadinessApiResponse | null) => void;
 }
 
 function fmtSleepMin(totalMin: number | null | undefined): string {
@@ -109,30 +118,49 @@ function getReadinessStatus(data: ReadinessApiResponse): {
   };
 }
 
-export function HealthReadinessCard() {
+type UsableReadiness = ReadinessApiResponse & {
+  metrics: NonNullable<ReadinessApiResponse["metrics"]>;
+};
+
+function isUsableReadiness(res: ReadinessApiResponse | null): res is UsableReadiness {
+  return Boolean(res && res.available && res.dataCompleteness !== "missing" && res.metrics);
+}
+
+export function HealthReadinessCard({
+  checkinChecked,
+  todayLog,
+  todayLogged,
+  onOpenCheckin,
+  onReadinessLoaded,
+}: HealthReadinessCardProps) {
   const [data, setData] = useState<ReadinessApiResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     if (getAsUser()) {
       setData(null);
+      onReadinessLoaded?.(null);
       return;
     }
 
     cachedApi<ReadinessApiResponse>("/api/health/readiness", { ttlMs: 300_000 })
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (cancelled) return;
+        setData(res);
+        onReadinessLoaded?.(isUsableReadiness(res) ? res : null);
       })
       .catch(() => {
-        if (!cancelled) setData(null);
+        if (cancelled) return;
+        setData(null);
+        onReadinessLoaded?.(null);
       });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [onReadinessLoaded]);
 
-  if (!data || !data.available || data.dataCompleteness === "missing" || !data.metrics) {
+  if (!isUsableReadiness(data)) {
     return null;
   }
 
@@ -316,6 +344,35 @@ export function HealthReadinessCard() {
           </div>
         </div>
       )}
+      {onOpenCheckin && checkinChecked && !todayLogged ? (
+        <button type="button" className="gh-checkin-bar" onClick={onOpenCheckin}>
+          <div>
+            <div className="gh-checkin-bar-title">🌙 补充主观体感与关节打卡</div>
+            <div className="gh-checkin-bar-sub">
+              {!data.is_fallback_yesterday && metrics.sleep?.totalMin
+                ? "睡眠已自动同步 Fitbit，5 秒补全压力 / 疲劳 / 关节状态"
+                : "5 秒补全睡眠体感、压力、疲劳与关节状态"}
+            </div>
+          </div>
+          <span className="exp-pill rir">去打卡 →</span>
+        </button>
+      ) : onOpenCheckin && todayLogged ? (
+        <button type="button" className="gh-checkin-bar is-done" onClick={onOpenCheckin}>
+          <div>
+            <div className="gh-checkin-bar-title" style={{ color: "var(--accent)" }}>
+              ✓ 今日主观恢复已打卡
+            </div>
+            {todayLog && (
+              <div className="gh-checkin-bar-sub num">
+                {todayLog.sleep_hours != null ? `睡眠 ${todayLog.sleep_hours}h` : "已记录恢复"}
+                {todayLog.fatigue_level != null ? ` · 疲劳 ${todayLog.fatigue_level}/5` : ""}
+                {todayLog.stress_level != null ? ` · 压力 ${todayLog.stress_level}/5` : ""}
+              </div>
+            )}
+          </div>
+          <span style={{ fontSize: 11, color: "var(--text-3)" }}>更新</span>
+        </button>
+      ) : null}
     </section>
   );
 }

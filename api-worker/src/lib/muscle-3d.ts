@@ -196,3 +196,96 @@ export function aggregateMuscle3DStates(input: AggregateMuscle3DInput): Record<s
   }
   return out;
 }
+
+export interface BuildSessionMuscles3DInput {
+  date: string;
+  actionRows: Array<{
+    primary_muscles: string | null;
+    secondary_muscles: string | null;
+    motion_name?: string | null;
+    working_sets: number;
+  }>;
+  bodyLoadRows: Array<{ body_part: string; level: string }>;
+  planPart?: string | null;
+}
+
+/**
+ * 聚合作单场训练的 3D 肌肉激活状态：
+ * - 主练肌群标记 days_since = 0（海报/3D 图亮红高亮）
+ * - 辅助肌群标记 days_since = 2（海报/3D 图橙色次高亮）
+ * - 若动作无细粒度标签（如团体课 has_detail = 0），回退到 session_body_load 与 plan_part。
+ */
+export function buildSessionMuscles3D(input: BuildSessionMuscles3DInput): Record<string, Muscle3DStat> {
+  const map = new Map<string, Muscle3DStat>();
+  const ensure = (id: string): Muscle3DStat => {
+    let entry = map.get(id);
+    if (!entry) {
+      entry = { volume_7d: 0, days_since: 999, last_date: input.date || null, recent_exercises: [] };
+      map.set(id, entry);
+    }
+    return entry;
+  };
+
+  const pushExercise = (entry: Muscle3DStat, name?: string | null) => {
+    const clean = (name || "").trim();
+    if (clean && entry.recent_exercises.length < 4 && !entry.recent_exercises.includes(clean)) {
+      entry.recent_exercises.push(clean);
+    }
+  };
+
+  for (const row of input.actionRows) {
+    const w = Math.max(1, Number(row.working_sets) || 1);
+    for (const m of parseJsonArray(row.primary_muscles)) {
+      for (const id of resolveMuscle3DIds(m)) {
+        const entry = ensure(id);
+        entry.days_since = 0;
+        entry.volume_7d += 2 * w;
+        pushExercise(entry, row.motion_name);
+      }
+    }
+    for (const m of parseJsonArray(row.secondary_muscles)) {
+      for (const id of resolveMuscle3DIds(m)) {
+        const entry = ensure(id);
+        if (entry.days_since > 2) {
+          entry.days_since = 2;
+        }
+        entry.volume_7d += 0.6 * w;
+        pushExercise(entry, row.motion_name);
+      }
+    }
+  }
+
+  if (map.size === 0) {
+    for (const row of input.bodyLoadRows) {
+      const isHigh = row.level === "high";
+      const targetDays = isHigh ? 0 : 2;
+      const weight = isHigh ? 3 : 1.5;
+      for (const id of resolveMuscle3DIds(row.body_part)) {
+        const entry = ensure(id);
+        entry.days_since = Math.min(entry.days_since, targetDays);
+        entry.volume_7d += weight;
+      }
+    }
+  }
+
+  if (map.size === 0 && input.planPart) {
+    for (const part of String(input.planPart).split(/[,，、/·\s]+/)) {
+      const clean = part.trim();
+      if (!clean) continue;
+      for (const id of resolveMuscle3DIds(clean)) {
+        const entry = ensure(id);
+        entry.days_since = 0;
+        entry.volume_7d += 2;
+      }
+    }
+  }
+
+  const out: Record<string, Muscle3DStat> = {};
+  for (const [id, stat] of map.entries()) {
+    out[id] = {
+      ...stat,
+      volume_7d: Math.round(stat.volume_7d * 10) / 10,
+    };
+  }
+  return out;
+}

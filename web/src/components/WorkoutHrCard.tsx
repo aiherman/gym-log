@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getAsUser } from "../api";
 import { cachedApi } from "../cache";
+import { formatBjtClock } from "../lib/time-bjt";
 
 export interface HrZoneStat {
   zone: string;
@@ -66,17 +67,11 @@ const ZONE_COLORS: Record<string, string> = {
 };
 
 function fmtClock(ts?: string): string {
-  if (!ts) return "--:--";
-  const m = /(\d{2}):(\d{2})(?::(\d{2}))?/.exec(ts);
-  if (!m) return ts;
-  return `${m[1]}:${m[2]}`;
+  return formatBjtClock(ts, false);
 }
 
 function fmtClockSec(ts?: string): string {
-  if (!ts) return "--:--:--";
-  const m = /(\d{2}):(\d{2})(?::(\d{2}))?/.exec(ts);
-  if (!m) return ts;
-  return `${m[1]}:${m[2]}:${m[3] || "00"}`;
+  return formatBjtClock(ts, true);
 }
 
 function fmtDurationSec(sec: number): string {
