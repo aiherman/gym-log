@@ -16,6 +16,13 @@ import {
 import { errorJson, json } from "../lib/http";
 import { normalizeActionWorkingSets } from "../lib/volume-engine";
 import { calcEstimated1RM } from "../routes/stats";
+import {
+  type DebriefHeartRateSummary,
+  addMinutesBjt,
+  fetchWorkoutHr,
+  isGHealthConfigured,
+  normalizeBjtTimestamp,
+} from "./g-health";
 
 const DEBRIEF_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
 
@@ -68,6 +75,7 @@ export interface SessionDebriefResult {
   hit_parts: string[];
   weekly_balance: { key: string; label: string; value: number }[];
   exercises: DebriefExercise[];
+  heart_rate?: DebriefHeartRateSummary | null;
   ai_comment: string;
   ai_model: string;
   export_prompt: string;
@@ -78,9 +86,16 @@ function stripThinkTags(text: string): string {
 }
 
 export async function generateSessionDebrief(
-  env: { DB: Env["DB"]; AI: Env["AI"] },
+  env: {
+    DB: Env["DB"];
+    AI: Env["AI"];
+    G_HEALTH?: Env["G_HEALTH"];
+    G_HEALTH_API_KEY?: Env["G_HEALTH_API_KEY"];
+    G_HEALTH_BASE_URL?: Env["G_HEALTH_BASE_URL"];
+  },
   userId: string,
   trainingId: number,
+  options?: { canUseHealth?: boolean },
 ): Promise<Response> {
   const weekStart = dateOffsetBjt(-6);
 
@@ -107,7 +122,7 @@ export async function generateSessionDebrief(
   try {
     batchRes = await env.DB.batch<any>([
       env.DB.prepare(
-        `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
+        `SELECT training_id, date, start_time, end_time, class_name, plan_title, plan_part,
                 training_type_label, trainer, box_name, source,
                 cycle_id, cycle_day_index, cycle_round, post_feedback_json
          FROM sessions WHERE user_id=? AND training_id=?`,
@@ -146,7 +161,7 @@ export async function generateSessionDebrief(
     if (!/no such (table|column)/i.test(msg)) throw e;
     batchRes = await env.DB.batch<any>([
       env.DB.prepare(
-        `SELECT training_id, date, start_time, class_name, plan_title, plan_part,
+        `SELECT training_id, date, start_time, end_time, class_name, plan_title, plan_part,
                 training_type_label, trainer, box_name, source
          FROM sessions WHERE user_id=? AND training_id=?`,
       ).bind(userId, trainingId),
@@ -346,6 +361,65 @@ export async function generateSessionDebrief(
       ]
     : [];
 
+  let heartRateSummary: DebriefHeartRateSummary | null = null;
+  if (options?.canUseHealth && isGHealthConfigured(env) && s.start_time) {
+    const hrStart = normalizeBjtTimestamp(String(s.date), String(s.start_time));
+    const hrEnd = s.end_time
+      ? normalizeBjtTimestamp(String(s.date), String(s.end_time))
+      : addMinutesBjt(hrStart, 60);
+    if (hrStart && hrEnd && hrEnd > hrStart) {
+      const hrReport = await fetchWorkoutHr(env, {
+        start: hrStart,
+        end: hrEnd,
+        resolution: "60s",
+        includeExercise: true,
+      });
+      if (hrReport && hrReport.summary.sampleCount > 0) {
+        const hasCal = hrReport.matchedExercises.some((ex) => ex.caloriesKcal != null);
+        const hasAzm = hrReport.matchedExercises.some((ex) => ex.azm != null);
+        heartRateSummary = {
+          data_source: hrReport.dataSource,
+          sample_count: hrReport.summary.sampleCount,
+          avg_bpm: hrReport.summary.avgBpm,
+          min_bpm: hrReport.summary.minBpm,
+          max_bpm: hrReport.summary.maxBpm,
+          p95_bpm: hrReport.summary.p95Bpm,
+          coverage_ratio: hrReport.summary.coverageRatio,
+          zones: hrReport.zones,
+          matched_calories_kcal: hasCal
+            ? Math.round(
+                hrReport.matchedExercises.reduce((sum, ex) => sum + (ex.caloriesKcal ?? 0), 0),
+              )
+            : null,
+          matched_azm: hasAzm
+            ? Math.round(
+                hrReport.matchedExercises.reduce((sum, ex) => sum + (ex.azm ?? 0), 0),
+              )
+            : null,
+        };
+      }
+    }
+  }
+
+  const hrZonesText = heartRateSummary
+    ? heartRateSummary.zones
+        .filter((z) => z.seconds > 0)
+        .map((z) => `${z.zone}(${z.label}) ${Math.round(z.seconds / 60)}m/${Math.round(z.pct)}%`)
+        .join(" · ")
+    : "";
+
+  const hrPromptLines = heartRateSummary
+    ? [
+        `- **心率负荷（Fitbit Air）**：均值 ${heartRateSummary.avg_bpm ?? "-"} bpm · 峰值 ${heartRateSummary.max_bpm ?? "-"} bpm · P95 ${heartRateSummary.p95_bpm ?? "-"} bpm（采样 ${heartRateSummary.sample_count} 点，覆盖率 ${Math.round(heartRateSummary.coverage_ratio * 100)}%，数据源 ${heartRateSummary.data_source}）`,
+        ...(hrZonesText ? [`- **心率区间分布**：${hrZonesText}`] : []),
+        ...(heartRateSummary.matched_calories_kcal != null || heartRateSummary.matched_azm != null
+          ? [
+              `- **设备消耗 / AZM**：${heartRateSummary.matched_calories_kcal ?? "-"} kcal / ${heartRateSummary.matched_azm ?? "-"} 活跃分钟`,
+            ]
+          : []),
+      ]
+    : [];
+
   const exportPrompt = [
     `请作为循证力量与自然健身教练，对我的本次训练做一次聚焦「有效正式组质量、RIR、边际收益与恢复」的深度复盘：`,
     ``,
@@ -355,6 +429,7 @@ export async function generateSessionDebrief(
     `- **核心数据**：共 ${exercises.length} 个动作 / **有效正式组 ${totalWorkingSets} 组**（剥离热身/恢复组 ${totalWarmupSets} 组，总计 ${totalSets} 组）/ ${totalReps} 次 / 总吨位 ${(totalVolumeKg / 1000).toFixed(2)} 吨（${Math.round(totalVolumeKg)} kg）`,
     `- **强度与 RIR**：${rirLine}${diminishingReturnsWarning ? " ⚠️ 本次正式组 > 18 组，注意单次边际收益递减与后半程疲劳" : ""}`,
     `- **主要命中部位**：${hitParts.length ? hitParts.join("、") : (s.plan_part || "综合")}`,
+    ...hrPromptLines,
     ...cycleContextLines,
     ``,
     `## 逐动作明细`,
@@ -372,11 +447,14 @@ export async function generateSessionDebrief(
   // 调用 Workers AI (Qwen3) 生成简短练后点评（失败时自动降级为规则点评）
   let aiComment = "";
   try {
-    const sys = "你是自然健身循证教练。请根据本次有效正式组数（已剥离热身组）、RIR、当前周期上下文与近7天负荷，用简洁中文输出3条简短复盘点评（每条1句话，总字数不超过200字）：1) 有效容量与RIR质量；2) 周期/肌群平衡观察；3) 恢复与下次双进展建议。不要输出思考过程。";
+    const sys = "你是自然健身循证教练。请根据本次有效正式组数（已剥离热身组）、RIR、心率负荷（如有）、当前周期上下文与近7天负荷，用简洁中文输出3条简短复盘点评（每条1句话，总字数不超过200字）：1) 有效容量与RIR/心率质量；2) 周期/肌群平衡观察；3) 恢复与下次双进展建议。不要输出思考过程。";
     const cycleSnippet = activeCycle
       ? `\n当前周期:${activeCycle.name}(${activeCycle.split_label},周目标${activeCycle.target_weekly_sets ?? "-"}组,第${activeCycle.session_round ?? (activeCycle.round_count + 1)}轮)`
       : "";
-    const userMsg = `日期:${s.date} 课型:${typeLabel} 标题:${title}\n有效正式组:${totalWorkingSets}组(热身${totalWarmupSets}组)/容量${Math.round(totalVolumeKg)}kg\nRIR:${rirLine}\n命中部位:${hitParts.join("、") || "综合"}${cycleSnippet}\n近7天负荷:${weekLine}\n动作:\n${exLines.slice(0, 1200)}`;
+    const hrSnippet = heartRateSummary
+      ? `\n心率(Fitbit):均值${heartRateSummary.avg_bpm ?? "-"}bpm 峰值${heartRateSummary.max_bpm ?? "-"}bpm P95=${heartRateSummary.p95_bpm ?? "-"}bpm${hrZonesText ? ` 区间:${hrZonesText}` : ""}`
+      : "";
+    const userMsg = `日期:${s.date} 课型:${typeLabel} 标题:${title}\n有效正式组:${totalWorkingSets}组(热身${totalWarmupSets}组)/容量${Math.round(totalVolumeKg)}kg\nRIR:${rirLine}\n命中部位:${hitParts.join("、") || "综合"}${cycleSnippet}${hrSnippet}\n近7天负荷:${weekLine}\n动作:\n${exLines.slice(0, 1200)}`;
     const resp = await env.AI.run(DEBRIEF_MODEL, {
       messages: [
         { role: "system", content: sys },
@@ -430,6 +508,7 @@ export async function generateSessionDebrief(
     hit_parts: hitParts,
     weekly_balance: weeklyBalance,
     exercises,
+    ...(heartRateSummary ? { heart_rate: heartRateSummary } : {}),
     ai_comment: aiComment,
     ai_model: DEBRIEF_MODEL,
     export_prompt: exportPrompt,

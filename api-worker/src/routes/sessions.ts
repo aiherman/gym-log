@@ -7,16 +7,78 @@ import { errorJson, json, parseIntSafe, readJsonBody, safeJson } from "../lib/ht
 import type { RouteContext, Router } from "../lib/router";
 import { classifyEffectiveSetType } from "../lib/volume-engine";
 import { generateSessionDebrief } from "../services/debrief";
+import {
+  addMinutesBjt,
+  canAccessPersonalHealth,
+  fetchWorkoutHr,
+  isGHealthConfigured,
+  normalizeBjtTimestamp,
+  type WorkoutHrResolution,
+} from "../services/g-health";
 
 const VALID_SET_TYPES = new Set(["working", "warmup", "dropset", "superset", "other"]);
+const VALID_HR_RESOLUTIONS = new Set(["5s", "15s", "30s", "60s"]);
 
 export function registerSessionRoutes(router: Router) {
   router.get("/api/sessions", listSessions);
-  router.get(/^\/api\/sessions\/(-?\d+)\/debrief$/, ({ env, targetUserId, params }) =>
-    generateSessionDebrief(env, targetUserId!, Number(params[0])),
+  router.get(/^\/api\/sessions\/(-?\d+)\/heart-rate$/, sessionHeartRate);
+  router.get(/^\/api\/sessions\/(-?\d+)\/debrief$/, ({ env, user, targetUserId, params }) =>
+    generateSessionDebrief(env, targetUserId!, Number(params[0]), {
+      canUseHealth: canAccessPersonalHealth(user, targetUserId),
+    }),
   );
   router.patch(/^\/api\/sessions\/(-?\d+)\/sets\/classify$/, classifySessionSets);
   router.get(/^\/api\/sessions\/(-?\d+)$/, sessionDetail);
+}
+
+async function sessionHeartRate({ env, url, user, targetUserId, params }: RouteContext): Promise<Response> {
+  if (!canAccessPersonalHealth(user, targetUserId) || !isGHealthConfigured(env)) {
+    return json({ available: false }, 200, { "cache-control": "private, max-age=60" });
+  }
+
+  const tid = Number(params[0]);
+  const resParam = (url.searchParams.get("resolution") || "15s").trim();
+  if (!VALID_HR_RESOLUTIONS.has(resParam)) {
+    return errorJson("invalid_resolution", 400, { message: "resolution 须为 5s / 15s / 30s / 60s" });
+  }
+
+  const sess = await env.DB.prepare(
+    "SELECT start_time, end_time, date FROM sessions WHERE user_id=? AND training_id=?",
+  ).bind(targetUserId!, tid).first<{ start_time: string | null; end_time: string | null; date: string }>();
+
+  if (!sess) return errorJson("not_found", 404);
+  if (!sess.start_time) {
+    return json({ available: false, reason: "missing_start_time" });
+  }
+
+  const start = normalizeBjtTimestamp(sess.date, sess.start_time);
+  const windowEstimated = !sess.end_time;
+  const effectiveEnd = sess.end_time
+    ? normalizeBjtTimestamp(sess.date, sess.end_time)
+    : addMinutesBjt(start, 60);
+  if (!start || !effectiveEnd || effectiveEnd <= start) {
+    return json({ available: false, reason: "invalid_time_window" });
+  }
+
+  const hr = await fetchWorkoutHr(env, {
+    start,
+    end: effectiveEnd,
+    resolution: resParam as WorkoutHrResolution,
+  });
+  if (!hr) {
+    return json({ available: false, reason: "upstream_unavailable" });
+  }
+
+  return json(
+    {
+      available: true,
+      training_id: tid,
+      window_estimated: windowEstimated,
+      ...hr,
+    },
+    200,
+    { "cache-control": "private, max-age=300" },
+  );
 }
 
 async function listSessions({ env, url, targetUserId }: RouteContext): Promise<Response> {

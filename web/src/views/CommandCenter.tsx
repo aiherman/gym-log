@@ -3,6 +3,7 @@ import { api } from "../api";
 import { cachedApi, getCached, invalidateCache } from "../cache";
 import { BodyMap } from "../components/BodyMap";
 import type { Muscle3DStat } from "../components/BodyMap3D";
+import { HealthReadinessCard } from "../components/HealthReadinessCard";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import "../styles-exp.css";
@@ -211,6 +212,9 @@ export default function CommandCenter({ onNavigate }: { onNavigate?: (path: stri
         onGoPlans={() => nav("plans")}
         onOpenCheckin={() => setShowCheckin(true)}
       />
+
+      {/* ============ 今日生理就绪度（Fitbit Air） ============ */}
+      <HealthReadinessCard />
 
       {/* ============ 10 秒恢复打卡条 ============ */}
       {checkinChecked && !todayLogged ? (

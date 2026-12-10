@@ -14,6 +14,17 @@ export interface DebriefData {
     total_volume_kg: number;
   };
   hit_parts: string[];
+  heart_rate?: {
+    data_source?: string;
+    sample_count?: number;
+    avg_bpm: number | null;
+    min_bpm?: number | null;
+    max_bpm: number | null;
+    p95_bpm?: number | null;
+    coverage_ratio?: number;
+    matched_calories_kcal?: number | null;
+    matched_azm?: number | null;
+  } | null;
   ai_comment: string;
   export_prompt: string;
 }
@@ -128,6 +139,15 @@ export function DebriefCard({
             <span><b>{data.metrics.total_sets}</b> 组</span>
             <span><b>{(data.metrics.total_volume_kg / 1000).toFixed(2)}t</b> 容量</span>
             {data.hit_parts.length > 0 && <span>部位：{data.hit_parts.join("·")}</span>}
+            {data.heart_rate && data.heart_rate.avg_bpm != null && (
+              <span className="db-hr-badge">
+                心率均 <b>{Math.round(data.heart_rate.avg_bpm)}</b>
+                {data.heart_rate.max_bpm != null ? ` / 峰 ${Math.round(data.heart_rate.max_bpm)}` : ""} bpm
+              </span>
+            )}
+            {data.heart_rate && data.heart_rate.matched_calories_kcal != null && (
+              <span>消耗 <b>{Math.round(data.heart_rate.matched_calories_kcal)}</b> kcal</span>
+            )}
           </div>
 
           <div className="db-comment">

@@ -4,6 +4,7 @@ import { invalidateCache } from "../cache";
 import { DebriefCard } from "../components/DebriefCard";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
+import { WorkoutHrCard } from "../components/WorkoutHrCard";
 import "../styles-exp.css";
 import type { SessionSummary, SetType } from "../types";
 
@@ -324,6 +325,8 @@ function SessionModal({ s, onClose }: { s: SessionSummary; onClose: () => void }
         </div>
         {msg && <div className={msg.startsWith("已") ? "ok" : "err"} style={{ marginTop: 10 }}>{msg}</div>}
       </div>
+
+      <WorkoutHrCard trainingId={s.training_id} />
 
       <DebriefCard trainingId={s.training_id} autoLoad={false} compact />
 
