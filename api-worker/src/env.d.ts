@@ -47,6 +47,10 @@ export interface ScheduledEvent {
   noRetry(): void;
 }
 
+export interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
 export interface ExportedHandler<E = unknown> {
   fetch?(request: Request, env: E, ctx: ExecutionContext): Promise<Response> | Response;
   scheduled?(event: ScheduledEvent, env: E, ctx: ExecutionContext): Promise<void> | void;
@@ -58,4 +62,7 @@ export interface Env {
   SMC_TOKEN_KEY: string;
   ADMIN_EMAIL: string;
   IMG_PROXY_BASE?: string;
+  G_HEALTH?: Fetcher;
+  G_HEALTH_API_KEY?: string;
+  G_HEALTH_BASE_URL?: string;
 }

@@ -20,6 +20,11 @@ IMG_PROXY_BASE = "https://gym-log-img.<your-subdomain>.workers.dev/img/"
 # pattern = "api.your-domain.com"
 # custom_domain = true
 
+# 可选：接入个人 g-health-worker 提供训练心率与恢复度（还需通过 wrangler secret put G_HEALTH_API_KEY 注入只读 Key）
+# [[services]]
+# binding = "G_HEALTH"
+# service = "g-health-worker"
+
 # 每天北京时间 03:00 (UTC 19:00 前一天) 触发自动同步
 [triggers]
 crons = ["0 19 * * *"]

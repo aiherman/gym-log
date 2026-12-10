@@ -9,6 +9,7 @@ import { registerAuthRoutes } from "./routes/auth";
 import { registerCommandCenterRoutes } from "./routes/command-center";
 import { registerCycleRoutes } from "./routes/cycles";
 import { registerExerciseRoutes } from "./routes/exercises";
+import { registerHealthRoutes } from "./routes/health";
 import { registerPlanRoutes } from "./routes/plans";
 import { registerProfileRoutes } from "./routes/profile";
 import { registerSelfTrainingRoutes } from "./routes/self-training";
@@ -39,6 +40,7 @@ export function buildRouter(): Router {
   registerCycleRoutes(router);
   registerShareRoutes(router);
   registerSelfTrainingRoutes(router);
+  registerHealthRoutes(router);
 
   return router;
 }

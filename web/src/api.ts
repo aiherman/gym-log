@@ -31,7 +31,7 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   if (t) headers["authorization"] = `Bearer ${t}`;
   const asUser = getAsUser();
   const url = new URL(API_BASE + path);
-  const isBiz = /^\/api\/(exercises|sessions|stats|muscles|equipment|ai\/plan|plans|plan\/|cc\/|self-training|profile|recovery|cycles)/.test(path);
+  const isBiz = /^\/api\/(exercises|sessions|stats|muscles|equipment|ai\/plan|plans|plan\/|cc\/|self-training|profile|recovery|cycles|health)/.test(path);
   if (asUser && isBiz && !url.searchParams.has("as_user")) {
     url.searchParams.set("as_user", asUser);
   }
