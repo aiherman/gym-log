@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { getAsUser } from "../api";
-import { cachedApi } from "../cache";
+import { api, getAsUser } from "../api";
+import { cachedApi, invalidateCache } from "../cache";
 import { formatBjtClock } from "../lib/time-bjt";
 
 export interface HrZoneStat {
@@ -25,6 +25,7 @@ export interface WorkoutHrResponse {
   reason?: string;
   training_id?: number;
   window_estimated?: boolean;
+  window_calibrated?: boolean;
   window?: {
     start: string;
     end: string;
@@ -42,6 +43,8 @@ export interface WorkoutHrResponse {
     p95Bpm: number | null;
     coverageRatio: number;
     maxHrRef: number;
+    zoneMethod?: "karvonen" | "percent_max";
+    restingHrRef?: number | null;
   };
   zones?: HrZoneStat[];
   points?: WorkoutHrPoint[];
@@ -91,7 +94,14 @@ export function WorkoutHrCard({ trainingId }: { trainingId: number }) {
   const [data, setData] = useState<WorkoutHrResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    setSyncMsg(null);
+  }, [trainingId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -106,7 +116,11 @@ export function WorkoutHrCard({ trainingId }: { trainingId: number }) {
     setLoading(true);
     cachedApi<WorkoutHrResponse>(
       `/api/sessions/${trainingId}/heart-rate?resolution=${resolution}`,
-      { ttlMs: 300_000 },
+      {
+        ttlMs: 300_000,
+        force: reloadTick > 0,
+        shouldCache: (r) => Boolean(r?.available && (r.summary?.sampleCount ?? 0) > 0),
+      },
     )
       .then((res) => {
         if (!cancelled) setData(res);
@@ -121,7 +135,31 @@ export function WorkoutHrCard({ trainingId }: { trainingId: number }) {
     return () => {
       cancelled = true;
     };
-  }, [trainingId, resolution]);
+  }, [trainingId, resolution, reloadTick]);
+
+  const handleSyncLatestHr = async () => {
+    if (syncing || getAsUser()) return;
+    setSyncing(true);
+    setSyncMsg(null);
+    try {
+      const res = await api<{ ok: boolean; skipped?: boolean; retryAfterSec?: number }>(
+        "/api/health/sync-hr",
+        { method: "POST" },
+      );
+      invalidateCache(`/api/sessions/${trainingId}/heart-rate`);
+      invalidateCache("/api/health/readiness");
+      setReloadTick((t) => t + 1);
+      setSyncMsg(
+        res?.skipped
+          ? `2 分钟内刚同步过，已刷新心率${res.retryAfterSec ? `（${res.retryAfterSec}s 后可再拉取）` : ""}`
+          : "已触发云端同步并刷新心率",
+      );
+    } catch {
+      setSyncMsg("云端同步暂不可用，稍后再试");
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const points = data?.points || [];
   const zones = data?.zones || [];
@@ -214,7 +252,7 @@ export function WorkoutHrCard({ trainingId }: { trainingId: number }) {
     };
   }, [points, data?.window?.start, data?.window?.end, data?.window?.durationSec]);
 
-  if (!data || !data.available) {
+  if (!data || (!data.available && data.reason !== "upstream_unavailable")) {
     return null;
   }
 
@@ -255,8 +293,15 @@ export function WorkoutHrCard({ trainingId }: { trainingId: number }) {
                 {data.dataSource === "r2_raw" ? "高精度原始流" : "分钟级"}
               </span>
             )}
-            {data.window_estimated && (
+            {data.window_calibrated ? (
+              <span className="gh-badge">已对齐手环运动窗口</span>
+            ) : data.window_estimated ? (
               <span className="gh-badge gh-badge-muted">估算 60m 窗口</span>
+            ) : null}
+            {summary?.zoneMethod === "karvonen" && summary.restingHrRef != null && (
+              <span className="gh-badge gh-badge-muted num">
+                储备心率法 HRR% · RHR {Math.round(summary.restingHrRef)}
+              </span>
             )}
           </div>
           {data.window && (
@@ -265,25 +310,76 @@ export function WorkoutHrCard({ trainingId }: { trainingId: number }) {
               {summary && summary.sampleCount > 0 ? ` · 覆盖率 ${Math.round(summary.coverageRatio * 100)}%` : ""}
             </div>
           )}
+          {syncMsg && (
+            <div style={{ fontSize: 11.5, color: "var(--accent, #CDFF57)", marginTop: 4 }}>
+              {syncMsg}
+            </div>
+          )}
         </div>
 
-        <div className="gh-seg" role="group" aria-label="心率采样粒度">
-          {(["15s", "60s"] as const).map((res) => (
-            <button
-              key={res}
-              type="button"
-              className={`gh-seg-btn ${resolution === res ? "is-active" : ""}`}
-              onClick={() => setResolution(res)}
-            >
-              {res}
-            </button>
-          ))}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="gh-seg-btn"
+            style={{
+              border: "1px solid rgba(255, 255, 255, 0.12)",
+              background: "var(--surface-2, #1A1B22)",
+              padding: "5px 10px",
+              color: syncing ? "var(--text-3, #7D8392)" : "var(--text-1, #F3F4F6)",
+            }}
+            onClick={handleSyncLatestHr}
+            disabled={syncing}
+            title="从 Fitbit Cloud / Google Health 实时同步最新心率"
+          >
+            {syncing ? "同步中..." : "↻ 同步心率"}
+          </button>
+
+          <div className="gh-seg" role="group" aria-label="心率采样粒度">
+            {(["15s", "60s"] as const).map((res) => (
+              <button
+                key={res}
+                type="button"
+                className={`gh-seg-btn ${resolution === res ? "is-active" : ""}`}
+                onClick={() => setResolution(res)}
+              >
+                {res}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {!summary || summary.sampleCount === 0 ? (
-        <div className="gh-empty">
-          该训练时段暂无匹配的 Fitbit 心率采样（可能当时未佩戴手表或云端尚未同步）。
+        <div className="gh-empty" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <div>
+              {data.reason === "upstream_unavailable"
+                ? "心率服务暂时不可用，请稍后重试。"
+                : "该训练时段暂无匹配的 Fitbit 心率采样（可能当时未佩戴手表或云端尚未同步）。"}
+            </div>
+            <div style={{ fontSize: 11.5, marginTop: 4, opacity: 0.85 }}>
+              提示：训练结束后请打开手机 Fitbit App 下拉同步一次，再点击右侧按钮立即拉取。
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleSyncLatestHr}
+            disabled={syncing}
+            style={{
+              appearance: "none",
+              border: "1px solid rgba(205, 255, 87, 0.35)",
+              background: "rgba(205, 255, 87, 0.12)",
+              color: "var(--accent, #CDFF57)",
+              borderRadius: 9,
+              padding: "7px 12px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: syncing ? "wait" : "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {syncing ? "正在同步..." : "🔄 同步最新心率"}
+          </button>
         </div>
       ) : (
         <>

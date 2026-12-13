@@ -27,7 +27,10 @@ export function isCacheFresh(path: string, ttlMs: number): boolean {
   return Date.now() - entry.ts <= ttlMs;
 }
 
-export function cachedApi<T>(path: string, opts: { ttlMs?: number; force?: boolean } = {}): Promise<T> {
+export function cachedApi<T>(
+  path: string,
+  opts: { ttlMs?: number; force?: boolean; shouldCache?: (data: T) => boolean } = {},
+): Promise<T> {
   const ttlMs = opts.ttlMs ?? 60_000;
   const key = makeKey(path);
 
@@ -46,7 +49,7 @@ export function cachedApi<T>(path: string, opts: { ttlMs?: number; force?: boole
   const epochAtStart = cacheEpoch;
   const req = api<T>(path)
     .then((data) => {
-      if (epochAtStart === cacheEpoch) {
+      if (epochAtStart === cacheEpoch && (!opts.shouldCache || opts.shouldCache(data))) {
         cacheMap.set(key, { data, ts: Date.now() });
       }
       return data;

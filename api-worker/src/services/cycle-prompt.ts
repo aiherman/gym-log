@@ -2,7 +2,7 @@
  * 16 解剖肌群融合容量加载 + @7watergotu 全量预填充 11 节 Prompt 生成服务
  * 零 Workers AI Neurons 消耗，融合超猩私教/团课与自训真实历史数据。
  */
-import type { D1Database } from "../env";
+import type { D1Database, Env } from "../env";
 import { dateOffsetBjt, todayBjt } from "../lib/date";
 import { VOLUME_POOL_MUSCLES, parseJsonArray } from "../lib/domain";
 import {
@@ -20,6 +20,16 @@ import {
   loadUserTrainingProfile,
 } from "../routes/profile";
 import { calcEstimated1RM } from "../routes/stats";
+import {
+  addMinutesBjt,
+  fetchHealthDailyMetrics,
+  fetchHealthExercises,
+  isGHealthConfigured,
+  normalizeBjtTimestamp,
+  parseBjtToEpochSec,
+  type HealthDailyMetricItem,
+  type HealthExerciseItem,
+} from "./g-health";
 
 export interface HeatmapDayRow {
   date: string;
@@ -53,6 +63,7 @@ export interface FusedVolumeData {
   group_classes_28d: number;
   volume: VolumePoolSummary;
   group_cardio: FormattedGroupCardio;
+  group_sessions_28d: GroupClassSessionInput[];
   heatmap: HeatmapDayRow[];
   raw_set_rows: VolumeSetRow[];
 }
@@ -178,6 +189,10 @@ export async function loadFusedVolumeData(
   const windowSetRows = allSetRows.filter((r) => r.date >= since && r.date <= today);
   const windowSessions = sessRows.filter((s) => String(s.date) >= since && String(s.date) <= today);
   const sessions28d = sessRows.filter((s) => String(s.date) >= since28 && String(s.date) <= today);
+  const groupSessions28d = sessions28d.filter((s) => {
+    const isGroup = s.training_type === 1 || s.training_type === "1" || s.training_type_label === "团体课";
+    return isGroup && !Boolean(s.has_detail);
+  }) as unknown as GroupClassSessionInput[];
 
   let ptSessions = 0;
   let selfSessions = 0;
@@ -256,6 +271,7 @@ export async function loadFusedVolumeData(
     group_classes_28d: rawCardio28.total_sessions,
     volume,
     group_cardio: groupCardio,
+    group_sessions_28d: groupSessions28d,
     heatmap,
     raw_set_rows: windowSetRows,
   };
@@ -435,15 +451,130 @@ const JSON_OUTPUT_CONTRACT_BLOCK = `\`\`\`json
 }
 \`\`\``;
 
+interface MatchedGroupHrInfo {
+  date: string;
+  className: string;
+  avgHr: number | null;
+  kcal: number | null;
+  azm: number | null;
+}
+
+function buildHealthBaselineAndGroupLines(
+  healthDaily: HealthDailyMetricItem[],
+  healthExercises: HealthExerciseItem[],
+  groupSessions28d: GroupClassSessionInput[],
+): { lines: string[]; healthDaysAnalyzed: number; matchedGroupSessions: MatchedGroupHrInfo[] } {
+  const avgVal = (vals: (number | null | undefined)[], digits = 1): number | null => {
+    const valid = vals.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    if (valid.length === 0) return null;
+    const raw = valid.reduce((a, b) => a + b, 0) / valid.length;
+    const factor = 10 ** digits;
+    return Math.round(raw * factor) / factor;
+  };
+
+  const matchedGroupSessions: MatchedGroupHrInfo[] = [];
+  if (healthExercises.length > 0 && groupSessions28d.length > 0) {
+    for (const gc of groupSessions28d) {
+      if (!gc.start_time) continue;
+      const startStr = normalizeBjtTimestamp(gc.date, String(gc.start_time));
+      const endStr = gc.end_time
+        ? normalizeBjtTimestamp(gc.date, String(gc.end_time))
+        : addMinutesBjt(startStr, 60);
+      const startTs = parseBjtToEpochSec(startStr);
+      const endTs = endStr ? parseBjtToEpochSec(endStr) : null;
+      if (startTs == null || endTs == null || endTs <= startTs) continue;
+
+      let bestEx: HealthExerciseItem | null = null;
+      let bestOverlap = -1;
+      const winStart = startTs - 1800;
+      const winEnd = endTs + 1800;
+      for (const ex of healthExercises) {
+        if (!Number.isFinite(ex.start_ts) || !Number.isFinite(ex.end_ts) || ex.end_ts <= ex.start_ts) continue;
+        if (ex.end_ts < winStart || ex.start_ts > winEnd) continue;
+        const overlap = Math.min(ex.end_ts, winEnd) - Math.max(ex.start_ts, winStart);
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestEx = ex;
+        }
+      }
+
+      if (bestEx) {
+        matchedGroupSessions.push({
+          date: gc.date,
+          className: String(gc.class_name || bestEx.display_name || bestEx.exercise_type || "团体课"),
+          avgHr: bestEx.avg_hr_bpm,
+          kcal: bestEx.calories_kcal,
+          azm: bestEx.azm,
+        });
+      }
+    }
+  }
+
+  const lines: string[] = [];
+  if (healthDaily.length > 0) {
+    const avgRhr = avgVal(healthDaily.map((d) => d.resting_hr), 1);
+    const avgHrv = avgVal(healthDaily.map((d) => d.hrv_rmssd_ms), 1);
+    const avgSleepMin = avgVal(healthDaily.map((d) => d.sleep_total_min), 0);
+    const avgDeepMin = avgVal(healthDaily.map((d) => d.sleep_deep_min), 0);
+    const avgRemMin = avgVal(healthDaily.map((d) => d.sleep_rem_min), 0);
+    const avgSteps = avgVal(healthDaily.map((d) => d.steps_total), 0);
+    const avgAzm = avgVal(healthDaily.map((d) => d.azm_total), 0);
+    const avgTotalKcal = avgVal(healthDaily.map((d) => d.total_kcal), 0);
+    const avgActiveKcal = avgVal(healthDaily.map((d) => d.active_kcal), 0);
+
+    lines.push(
+      `- **客观生理与能量基线（Fitbit Air 近 ${healthDaily.length} 天实测）**：平均静息心率 ${avgRhr ?? "-"} bpm，HRV(RMSSD) ${avgHrv ?? "-"} ms，夜间睡眠 ${avgSleepMin != null ? (avgSleepMin / 60).toFixed(1) : "-"} 小时（深睡 ${avgDeepMin ?? "-"}m / REM ${avgRemMin ?? "-"}m），日均步数 ${avgSteps ?? "-"} 步，日均 AZM ${avgAzm ?? "-"} 分钟，日均总消耗(TDEE) ${avgTotalKcal ?? "-"} kcal（活跃消耗 ${avgActiveKcal ?? "-"} kcal）`,
+    );
+  }
+
+  if (matchedGroupSessions.length > 0) {
+    const avgHr = avgVal(matchedGroupSessions.map((m) => m.avgHr), 0);
+    const avgKcal = avgVal(matchedGroupSessions.map((m) => m.kcal), 0);
+    const avgAzm = avgVal(matchedGroupSessions.map((m) => m.azm), 0);
+    const details = matchedGroupSessions
+      .slice(0, 6)
+      .map(
+        (m) =>
+          `${m.date} ${m.className}(${m.avgHr != null ? `${Math.round(m.avgHr)}bpm` : "-"}/${m.kcal != null ? `${Math.round(m.kcal)}kcal` : "-"}/AZM ${m.azm != null ? Math.round(m.azm) : "-"})`,
+      )
+      .join("；");
+    lines.push(
+      `- **超猩团课真实心率与消耗（Fitbit Air 匹配 ${matchedGroupSessions.length}/${groupSessions28d.length} 场）**：场均心率 ${avgHr ?? "-"} bpm，场均消耗 ${avgKcal ?? "-"} kcal，场均 AZM ${avgAzm ?? "-"} 分钟；近期明细：${details}`,
+    );
+  }
+
+  return {
+    lines,
+    healthDaysAnalyzed: healthDaily.length,
+    matchedGroupSessions,
+  };
+}
+
 export async function buildCycleExportPrompt(
   db: D1Database,
   userId: string,
-  options: { mode?: "json" | "discuss"; days?: number } = {},
+  options: {
+    mode?: "json" | "discuss";
+    days?: number;
+    env?: Partial<Pick<Env, "G_HEALTH" | "G_HEALTH_API_KEY" | "G_HEALTH_BASE_URL">>;
+    canUseHealth?: boolean;
+  } = {},
 ) {
   const mode: "json" | "discuss" = options.mode === "discuss" ? "discuss" : "json";
   const days = Math.max(7, Math.min(365, Math.round(options.days || 90)));
 
-  const [profile, fused, prefsAndRecovery] = await Promise.all([
+  const healthEnv = options.env
+    ? {
+        G_HEALTH: options.env.G_HEALTH,
+        G_HEALTH_API_KEY: options.env.G_HEALTH_API_KEY,
+        G_HEALTH_BASE_URL: options.env.G_HEALTH_BASE_URL,
+      }
+    : null;
+  const shouldFetchHealth = Boolean(options.canUseHealth && healthEnv && isGHealthConfigured(healthEnv));
+  const healthSince = dateOffsetBjt(-27);
+  const healthToday = todayBjt();
+
+  const [profile, fused, prefsAndRecovery, healthData] = await Promise.all([
     loadUserTrainingProfile(db, userId),
     loadFusedVolumeData(db, userId, days),
     (async () => {
@@ -483,6 +614,23 @@ export async function buildCycleExportPrompt(
         };
       } catch {
         return { prefs: [], recovery: [], histEx: [] };
+      }
+    })(),
+    (async () => {
+      if (!shouldFetchHealth || !healthEnv) {
+        return { daily: [] as HealthDailyMetricItem[], exercises: [] as HealthExerciseItem[] };
+      }
+      try {
+        const [dailyRes, exRes] = await Promise.all([
+          fetchHealthDailyMetrics(healthEnv, { from: healthSince, to: healthToday, limit: 30 }),
+          fetchHealthExercises(healthEnv, { from: healthSince, to: healthToday, limit: 80 }),
+        ]);
+        return {
+          daily: dailyRes || [],
+          exercises: exRes || [],
+        };
+      } catch {
+        return { daily: [] as HealthDailyMetricItem[], exercises: [] as HealthExerciseItem[] };
       }
     })(),
   ]);
@@ -675,6 +823,12 @@ export async function buildCycleExportPrompt(
         `如存在需要补充的关键问题，请先列出并允许我分批回答，与我对齐 16 肌群容量池与分化节奏后，再生成最终可导入计划。`,
       ];
 
+  const healthSummary = buildHealthBaselineAndGroupLines(
+    healthData.daily,
+    healthData.exercises,
+    fused.group_sessions_28d,
+  );
+
   const prompt = [
     `# 自然健身高频训练与容量切割 AI Prompt（已预填充真实历史数据）`,
     ``,
@@ -724,6 +878,7 @@ export async function buildCycleExportPrompt(
     `- 单次训练时长上限：${profile.schedule.session_duration_cap_min} 分钟 ｜ 单次正式工作组软上限：${profile.schedule.session_working_sets_cap} 组`,
     `- 日常有氧与超猩团课负荷：${fused.group_cardio.prompt_summary}${profile.schedule.cardio_routine ? `；另补充有氧安排：${profile.schedule.cardio_routine}` : ""}`,
     ...formatRecoverySection(prefsAndRecovery.recovery),
+    ...healthSummary.lines,
     ``,
     `### 03｜确定初始训练容量`,
     `根据我的训练历史、训练水平、肌群优先级、营养条件和恢复能力，评估合理的初始周容量。`,
@@ -790,6 +945,8 @@ export async function buildCycleExportPrompt(
       familiar_exercises_count: allFamiliar.length,
       excluded_count: excludedList.length,
       recovery_logs_count: prefsAndRecovery.recovery.length,
+      health_days_analyzed: healthSummary.healthDaysAnalyzed,
+      matched_group_hr_sessions: healthSummary.matchedGroupSessions.length,
     },
   };
 }

@@ -11,7 +11,7 @@ import { generateSessionDebrief } from "../services/debrief";
 import {
   addMinutesBjt,
   canAccessPersonalHealth,
-  fetchWorkoutHr,
+  fetchSessionWorkoutHr,
   isGHealthConfigured,
   normalizeBjtTimestamp,
   type WorkoutHrResolution,
@@ -49,11 +49,10 @@ async function sessionHeartRate({ env, url, user, targetUserId, params }: RouteC
 
   if (!sess) return errorJson("not_found", 404);
   if (!sess.start_time) {
-    return json({ available: false, reason: "missing_start_time" });
+    return json({ available: false, reason: "missing_start_time" }, 200, { "cache-control": "no-store" });
   }
 
   const start = normalizeBjtTimestamp(sess.date, sess.start_time);
-  const windowEstimated = !sess.end_time;
   const effectiveEnd = sess.end_time
     ? normalizeBjtTimestamp(sess.date, sess.end_time)
     : addMinutesBjt(start, 60);
@@ -61,24 +60,28 @@ async function sessionHeartRate({ env, url, user, targetUserId, params }: RouteC
     return json({ available: false, reason: "invalid_time_window" });
   }
 
-  const hr = await fetchWorkoutHr(env, {
-    start,
-    end: effectiveEnd,
+  const hr = await fetchSessionWorkoutHr(env, {
+    date: sess.date,
+    startTime: sess.start_time,
+    endTime: sess.end_time,
     resolution: resParam as WorkoutHrResolution,
   });
   if (!hr) {
-    return json({ available: false, reason: "upstream_unavailable" });
+    return json({ available: false, reason: "upstream_unavailable" }, 200, { "cache-control": "no-store" });
   }
 
+  const { windowEstimated, windowCalibrated, ...hrRest } = hr;
+  const hasSamples = (hrRest.summary?.sampleCount ?? 0) > 0;
   return json(
     {
       available: true,
       training_id: tid,
       window_estimated: windowEstimated,
-      ...hr,
+      window_calibrated: windowCalibrated,
+      ...hrRest,
     },
     200,
-    { "cache-control": "private, max-age=300" },
+    { "cache-control": hasSamples ? "private, max-age=300" : "no-store" },
   );
 }
 

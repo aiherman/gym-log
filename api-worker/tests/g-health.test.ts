@@ -701,3 +701,597 @@ test("GET /api/sessions/:id returns single-session muscles_3d for both detailed 
   assert.ok(b2.muscles_3d);
   assert.equal(b2.muscles_3d.rectus_femoris?.days_since, 0);
 });
+
+function bjtIsoToSec(dateStr: string, hms: string): number {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const [hh, mm, ss] = hms.split(":").map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d, hh, mm, ss) / 1000) - 8 * 3600;
+}
+
+test("GET /api/sessions/:id/heart-rate disables cache on empty HR and auto-calibrates missing end_time via matchedExercises", async () => {
+  clearAuthCache();
+  const { rawDb, db } = createSqliteD1();
+  const { adminToken } = seedUsersAndSessions(rawDb);
+  rawDb.prepare(
+    `INSERT INTO sessions (training_id, user_id, date, month, start_time, end_time, class_name, trainer, training_type, training_type_label, order_type, has_detail)
+     VALUES (201, 'u_admin', '2026-12-08', '2026-12', '19:00:00', NULL, '自主力量', NULL, 2, '自主训练', 4, 1)`,
+  ).run();
+
+  const router = buildRouter();
+  const hrCalls: string[] = [];
+  let mode: "empty" | "calibrate" = "empty";
+
+  const mockFetcher: Fetcher = {
+    async fetch(input) {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      hrCalls.push(reqUrl);
+      const u = new URL(reqUrl);
+      const startParam = u.searchParams.get("start") || "";
+
+      if (mode === "empty") {
+        const emptyPayload = makeWorkoutHrPayload({
+          dataSource: "none",
+          summary: {
+            sampleCount: 0,
+            avgBpm: null,
+            minBpm: null,
+            maxBpm: null,
+            p95Bpm: null,
+            coverageRatio: 0,
+            maxHrRef: 190,
+          },
+          zones: [],
+          points: [],
+          matchedExercises: [],
+        });
+        return new Response(JSON.stringify(emptyPayload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      const endParam = u.searchParams.get("end") || "2026-12-08 20:00:00";
+      const winStartTs = bjtIsoToSec("2026-12-08", (startParam.split(" ")[1] || "19:00:00"));
+      const winEndTs = bjtIsoToSec("2026-12-08", (endParam.split(" ")[1] || "20:00:00"));
+      const calStartTs = bjtIsoToSec("2026-12-08", "19:12:00");
+      const calEndTs = bjtIsoToSec("2026-12-08", "20:15:00");
+      const payload = makeWorkoutHrPayload({
+        window: {
+          start: startParam,
+          end: endParam,
+          startTs: winStartTs,
+          endTs: winEndTs,
+          durationSec: winEndTs - winStartTs,
+          resolution: "15s",
+        },
+        matchedExercises: [
+          {
+            exerciseId: "ex_cal_1",
+            exerciseType: "WEIGHTLIFTING",
+            displayName: "Weight training",
+            startTs: calStartTs,
+            endTs: calEndTs,
+            activeDurationSec: calEndTs - calStartTs,
+            caloriesKcal: 360,
+            avgHrBpm: 136,
+            azm: 32,
+          },
+        ],
+      });
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  };
+
+  const env: Env = {
+    DB: db,
+    AI: { run: async () => ({}) },
+    SMC_TOKEN_KEY: "",
+    ADMIN_EMAIL: "admin@example.com",
+    G_HEALTH: mockFetcher,
+    G_HEALTH_API_KEY: "ghk_test_key",
+  };
+
+  // 1. Empty HR -> Cache-Control: no-store
+  const rEmpty = await router.handle(
+    new Request("https://api.example.com/api/sessions/201/heart-rate", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rEmpty.status, 200);
+  assert.equal(rEmpty.headers.get("cache-control"), "no-store");
+  const bEmpty = await rEmpty.json() as any;
+  assert.equal(bEmpty.available, true);
+  assert.equal(bEmpty.summary.sampleCount, 0);
+  assert.equal(hrCalls.length, 1);
+
+  // 2. Non-empty with overlapping shifted matchedExercises -> 2nd calibrated fetch + max-age=300
+  mode = "calibrate";
+  const rCal = await router.handle(
+    new Request("https://api.example.com/api/sessions/201/heart-rate", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rCal.status, 200);
+  assert.equal(rCal.headers.get("cache-control"), "private, max-age=300");
+  const bCal = await rCal.json() as any;
+  assert.equal(hrCalls.length, 3);
+  assert.equal(new URL(hrCalls[2]).searchParams.get("start"), "2026-12-08 19:12:00");
+  assert.equal(new URL(hrCalls[2]).searchParams.get("end"), "2026-12-08 20:15:00");
+  assert.equal(bCal.window_estimated, true);
+  assert.equal(bCal.window_calibrated, true);
+});
+
+test("POST /api/health/sync-hr enforces admin privacy and forwards POST /v1/sync-hr", async () => {
+  clearAuthCache();
+  const { rawDb, db } = createSqliteD1();
+  const { adminToken, userToken } = seedUsersAndSessions(rawDb);
+  const router = buildRouter();
+
+  const syncCalls: Array<{ url: string; method: string }> = [];
+  const mockFetcher: Fetcher = {
+    async fetch(input, init) {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      syncCalls.push({ url: reqUrl, method: init?.method || "GET" });
+      return new Response(
+        JSON.stringify({ ok: true, skipped: false, syncedAt: "2026-12-13T00:00:00Z" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  };
+
+  const env: Env = {
+    DB: db,
+    AI: { run: async () => ({}) },
+    SMC_TOKEN_KEY: "",
+    ADMIN_EMAIL: "admin@example.com",
+    G_HEALTH: mockFetcher,
+    G_HEALTH_API_KEY: "ghk_test_key",
+  };
+
+  // Non-admin rejected
+  const rUser = await router.handle(
+    new Request("https://api.example.com/api/health/sync-hr", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rUser.status, 403);
+  assert.equal(syncCalls.length, 0);
+
+  // Admin viewing as another user rejected
+  const rAsUser = await router.handle(
+    new Request("https://api.example.com/api/health/sync-hr?as_user=u_other", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rAsUser.status, 403);
+  assert.equal(syncCalls.length, 0);
+
+  // Admin self succeeds
+  const rAdmin = await router.handle(
+    new Request("https://api.example.com/api/health/sync-hr", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rAdmin.status, 200);
+  assert.equal(rAdmin.headers.get("cache-control"), "no-store");
+  assert.equal(syncCalls.length, 1);
+  assert.equal(syncCalls[0].method, "POST");
+  assert.ok(syncCalls[0].url.endsWith("/v1/sync-hr"));
+});
+
+test("GET /api/health/readiness preserves today's unhealthy syncHealth across fallback and complete-missing states", async () => {
+  clearAuthCache();
+  const { rawDb, db } = createSqliteD1();
+  const { adminToken } = seedUsersAndSessions(rawDb);
+  const router = buildRouter();
+
+  let bothMissing = false;
+  const mockFetcher: Fetcher = {
+    async fetch(input) {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const qDate = new URL(reqUrl).searchParams.get("date") || todayBjt();
+      const todayUnhealthy = {
+        healthy: false,
+        status: "stale" as const,
+        lastSuccessAt: "2026-12-12T00:00:00Z",
+        hoursSinceSuccess: 8.5,
+        consecutiveErrors: 2,
+        latestError: "oauth_invalid_grant",
+        message: "最近连续 2 次同步失败，OAuth 可能过期",
+      };
+
+      if (qDate === todayBjt()) {
+        return new Response(
+          JSON.stringify({
+            ...makeReadinessPayload(qDate, "missing"),
+            syncHealth: todayUnhealthy,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (bothMissing) {
+        return new Response(JSON.stringify(makeReadinessPayload(qDate, "missing")), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response(
+        JSON.stringify({
+          ...makeReadinessPayload(qDate, "complete"),
+          readiness: {
+            score: 84,
+            status: "ready",
+            label: "状态佳",
+            summary: "HRV 与静息心率均优于基线",
+            factors: [],
+          },
+          alerts: [{ level: "info", code: "ok", title: "恢复良好", detail: "指标稳定" }],
+          syncHealth: { healthy: true, status: "ok", lastSuccessAt: null, hoursSinceSuccess: null, consecutiveErrors: 0, latestError: null, message: null },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  };
+
+  const env: Env = {
+    DB: db,
+    AI: { run: async () => ({}) },
+    SMC_TOKEN_KEY: "",
+    ADMIN_EMAIL: "admin@example.com",
+    G_HEALTH: mockFetcher,
+    G_HEALTH_API_KEY: "ghk_test_key",
+  };
+
+  // Fallback to yesterday preserves today's unhealthy syncHealth & yesterday's unified score
+  const rFallback = await router.handle(
+    new Request("https://api.example.com/api/health/readiness", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rFallback.status, 200);
+  const bFallback = await rFallback.json() as any;
+  assert.equal(bFallback.is_fallback_yesterday, true);
+  assert.equal(bFallback.readiness.score, 84);
+  assert.equal(bFallback.syncHealth.healthy, false);
+  assert.equal(bFallback.syncHealth.status, "stale");
+
+  // Both today and yesterday missing while today's syncHealth is unhealthy -> still returns warning + max-age=60
+  bothMissing = true;
+  const rWarn = await router.handle(
+    new Request("https://api.example.com/api/health/readiness", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rWarn.status, 200);
+  assert.equal(rWarn.headers.get("cache-control"), "private, max-age=60");
+  const bWarn = await rWarn.json() as any;
+  assert.equal(bWarn.available, true);
+  assert.equal(bWarn.syncHealth.healthy, false);
+});
+
+test("POST /api/ai/plan adapts volume and load when strained and respects multi-tenant isolation", async () => {
+  clearAuthCache();
+  const { rawDb, db } = createSqliteD1();
+  const { adminToken, userToken } = seedUsersAndSessions(rawDb);
+
+  // Seed a minimal exercise catalog for "胸"
+  const catalog = [
+    [9101, "平板杠铃卧推", "strength", '["胸大肌"]', '["自重"]'],
+    [9102, "上斜俯卧撑", "strength", '["胸肌"]', '["自重"]'],
+    [9103, "双杠臂屈伸", "hypertrophy", '["胸大肌"]', '["自重"]'],
+    [9104, "窄距俯卧撑", "strength", '["胸大肌"]', '["自重"]'],
+    [9105, "宽距俯卧撑", "hypertrophy", '["胸大肌"]', '["自重"]'],
+    [9106, "菱形俯卧撑", "strength", '["胸肌"]', '["自重"]'],
+    [9107, "前锯肌激活", "activation", '["胸大肌"]', '["自重"]'],
+    [9108, "胸肌静力稳定", "stability", '["胸肌"]', '["自重"]'],
+    [9109, "SMR 胸部放松", "recovery", '["胸大肌"]', '["自重"]'],
+    [9110, "胸部动态伸展", "mobility", '["胸大肌"]', '["自重"]'],
+    [9111, "胸大肌静态拉伸", "recovery", '["胸大肌"]', '["自重"]'],
+  ] as const;
+  for (const [mid, name, cat, prim, equip] of catalog) {
+    rawDb.prepare(
+      `INSERT OR IGNORE INTO exercises (motion_id, name, category, primary_muscles, secondary_muscles, equipment, movement_pattern, difficulty, unilateral, total_occurrences)
+       VALUES (?, ?, ?, ?, '[]', ?, 'push', 2, 0, 5)`,
+    ).run(mid, name, cat, prim, equip);
+  }
+  // Give non-bodyweight item 9112 a historical PR of 100kg for load scaling check
+  rawDb.prepare(
+    `INSERT OR IGNORE INTO exercises (motion_id, name, category, primary_muscles, secondary_muscles, equipment, movement_pattern, difficulty, unilateral, total_occurrences)
+     VALUES (9112, '哑铃卧推', 'strength', '["胸大肌"]', '[]', '["哑铃"]', 'push', 2, 0, 8)`,
+  ).run();
+  const modId = Number(
+    rawDb.prepare(
+      `INSERT INTO modules (user_id, training_id, data_order, module_name) VALUES ('u_admin', 101, 9, '主要练习')`,
+    ).run().lastInsertRowid,
+  );
+  const lgId = Number(
+    rawDb.prepare(
+      `INSERT INTO load_groups (user_id, training_id, module_id, data_order, group_name) VALUES ('u_admin', 101, ?, 0, '抗阻力')`,
+    ).run(modId).lastInsertRowid,
+  );
+  const amId = Number(
+    rawDb.prepare(
+      `INSERT INTO action_motions (user_id, training_id, module_id, load_group_id, motion_id, data_order, date, max_rm_kg, max_reps)
+       VALUES ('u_admin', 101, ?, ?, 9112, 0, '2026-11-01', 100, 8)`,
+    ).run(modId, lgId).lastInsertRowid,
+  );
+  rawDb.prepare(
+    `INSERT INTO action_sets (user_id, action_motion_id, motion_id, data_order, required, rm_kg, times, date)
+     VALUES ('u_admin', ?, 9112, 0, 1, 100, 8, '2026-11-01')`,
+  ).run(amId);
+
+  const router = buildRouter();
+  const healthCalls: string[] = [];
+  const capturedUsers: any[] = [];
+  const capturedSys: string[] = [];
+
+  const mockFetcher: Fetcher = {
+    async fetch(input) {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      healthCalls.push(reqUrl);
+      const qDate = new URL(reqUrl).searchParams.get("date") || todayBjt();
+      return new Response(
+        JSON.stringify({
+          ...makeReadinessPayload(qDate, "complete"),
+          metrics: { ...makeReadinessPayload(qDate, "complete").metrics, restingHr: 60, hrvRmssdMs: 42 },
+          deltas: { restingHrDelta: 4.2, hrvDeltaMs: -14, hrvDeltaPct: -25, sleepDeltaMin: -70 },
+          readiness: {
+            score: 42,
+            status: "strained",
+            label: "恢复承压",
+            summary: "HRV 显著低于基线且 RHR 偏高",
+            factors: [],
+          },
+          alerts: [{ level: "warn", code: "hrv_drop", title: "HRV 下降", detail: "-25%" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  };
+
+  const mockAi = {
+    async run(_model: string, input: { messages?: Array<{ role: string; content: string }> }) {
+      const sysMsg = input.messages?.find((m) => m.role === "system")?.content || "";
+      const userMsg = input.messages?.find((m) => m.role === "user")?.content || "{}";
+      capturedSys.push(sysMsg);
+      capturedUsers.push(JSON.parse(userMsg));
+      return {
+        response: JSON.stringify({
+          stage: "P3",
+          modules: [
+            { name: "主要练习", items: [{ id: 9112, sets: 3, reps: 8, duration_s: null, rest_s: 90, tempo: "2-0-2", cue: "沉肩稳定" }] },
+          ],
+          reasoning: "已根据生理承压状态降载减组",
+        }),
+      };
+    },
+  };
+
+  const env: Env = {
+    DB: db,
+    AI: mockAi,
+    SMC_TOKEN_KEY: "",
+    ADMIN_EMAIL: "admin@example.com",
+    G_HEALTH: mockFetcher,
+    G_HEALTH_API_KEY: "ghk_test_key",
+  };
+
+  const reqPayload = {
+    goal_parts: ["胸"],
+    duration_min: 60,
+    equipment: ["哑铃"],
+    stage: "P3",
+    state: { energy: 5 },
+    avoid_recent_days: 0,
+  };
+
+  // 1. Admin self: strained readiness caps energy <= 2, reduces main count 5 -> 4, scales load 100 * 0.85 * 0.9 = 77
+  const rAdmin = await router.handle(
+    new Request("https://api.example.com/api/ai/plan", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(reqPayload),
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rAdmin.status, 200);
+  const bAdmin = await rAdmin.json() as any;
+  assert.equal(healthCalls.length, 1);
+  assert.equal(capturedUsers[0].energy_1to5, 2);
+  assert.equal(capturedUsers[0].target_counts.main, 4);
+  const benchCand = capturedUsers[0].pools.main.find((c: any) => c.id === 9112);
+  assert.equal(benchCand.suggested_load_kg, 77);
+  assert.match(capturedSys[0], /高疲劳保护已自动触发/);
+  assert.equal(bAdmin.physiological_readiness.score, 42);
+  assert.equal(bAdmin.physiological_readiness.adjusted_for_strain, true);
+  assert.equal(bAdmin.modules[0].items[0].load_kg, 77);
+
+  // 2. Normal user: 0 health calls, no readiness adaptation
+  const rUser = await router.handle(
+    new Request("https://api.example.com/api/ai/plan", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(reqPayload),
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rUser.status, 200);
+  const bUser = await rUser.json() as any;
+  assert.equal(healthCalls.length, 1);
+  assert.equal(capturedUsers[1].energy_1to5, 5);
+  assert.equal(capturedUsers[1].target_counts.main, 5);
+  assert.equal(bUser.physiological_readiness, null);
+});
+
+test("GET /api/cycles/export-prompt injects Fitbit baseline and matched group-class HR only for admin self", async () => {
+  clearAuthCache();
+  const { rawDb, db } = createSqliteD1();
+  const { adminToken, userToken } = seedUsersAndSessions(rawDb);
+
+  const today = todayBjt();
+  rawDb.prepare(
+    `INSERT INTO sessions (training_id, user_id, date, month, start_time, end_time, class_name, trainer, training_type, training_type_label, order_type, has_detail)
+     VALUES (301, 'u_admin', ?, ?, '19:30:00', '20:30:00', 'BodyCombat', '教练C', 1, '团体课', 4, 0)`,
+  ).run(today, today.slice(0, 7));
+
+  const calls: string[] = [];
+  const exStart = bjtIsoToSec(today, "19:35:00");
+  const exEnd = bjtIsoToSec(today, "20:28:00");
+
+  const mockFetcher: Fetcher = {
+    async fetch(input) {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(reqUrl);
+      const u = new URL(reqUrl);
+      if (u.pathname === "/v1/daily") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            count: 2,
+            items: [
+              {
+                date: today,
+                steps_total: 11000,
+                distance_m: 8200,
+                active_kcal: 640,
+                total_kcal: 2500,
+                azm_total: 50,
+                resting_hr: 54,
+                hrv_rmssd_ms: 62,
+                spo2_avg: 98,
+                respiratory_rate: 15,
+                sleep_temp_delta_c: 0,
+                sleep_total_min: 450,
+                sleep_deep_min: 90,
+                sleep_rem_min: 100,
+              },
+              {
+                date: dateOffsetBjt(-1),
+                steps_total: 9000,
+                distance_m: 6800,
+                active_kcal: 560,
+                total_kcal: 2400,
+                azm_total: 42,
+                resting_hr: 56,
+                hrv_rmssd_ms: 58,
+                spo2_avg: 97.5,
+                respiratory_rate: 15.2,
+                sleep_temp_delta_c: -0.1,
+                sleep_total_min: 430,
+                sleep_deep_min: 80,
+                sleep_rem_min: 92,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (u.pathname === "/v1/exercises") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            count: 1,
+            items: [
+              {
+                exercise_id: "fitbit_gc_301",
+                local_date: today,
+                start_ts: exStart,
+                end_ts: exEnd,
+                utc_offset_sec: 28800,
+                active_duration_sec: exEnd - exStart,
+                exercise_type: "AEROBICS",
+                display_name: "BodyCombat",
+                calories_kcal: 480,
+                distance_m: null,
+                steps: 5200,
+                avg_hr_bpm: 152,
+                azm: 44,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    },
+  };
+
+  const env: Env = {
+    DB: db,
+    AI: { run: async () => ({}) },
+    SMC_TOKEN_KEY: "",
+    ADMIN_EMAIL: "admin@example.com",
+    G_HEALTH: mockFetcher,
+    G_HEALTH_API_KEY: "ghk_test_key",
+  };
+
+  const router = buildRouter();
+
+  // 1. Admin self gets Fitbit daily + matched group-class HR injected
+  const rAdmin = await router.handle(
+    new Request("https://api.example.com/api/cycles/export-prompt?mode=json&days=90", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rAdmin.status, 200);
+  const bAdmin = await rAdmin.json() as any;
+  assert.equal(calls.length, 2);
+  assert.equal(bAdmin.summary.health_days_analyzed, 2);
+  assert.equal(bAdmin.summary.matched_group_hr_sessions, 1);
+  assert.match(bAdmin.prompt, /客观生理与能量基线（Fitbit Air 近 2 天实测）/);
+  assert.match(bAdmin.prompt, /日均总消耗\(TDEE\) 2450 kcal/);
+  assert.match(bAdmin.prompt, /超猩团课真实心率与消耗/);
+  assert.match(bAdmin.prompt, /BodyCombat\(152bpm\/480kcal\/AZM 44\)/);
+
+  // 2. Non-admin & admin ?as_user=u_other -> 0 health calls & no Fitbit injection
+  const rAsUser = await router.handle(
+    new Request("https://api.example.com/api/cycles/export-prompt?as_user=u_other", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rAsUser.status, 200);
+  const bAsUser = await rAsUser.json() as any;
+  assert.equal(calls.length, 2);
+  assert.equal(bAsUser.summary.health_days_analyzed, 0);
+  assert.doesNotMatch(bAsUser.prompt, /客观生理与能量基线/);
+
+  const rUser = await router.handle(
+    new Request("https://api.example.com/api/cycles/export-prompt", {
+      headers: { Authorization: `Bearer ${userToken}` },
+    }),
+    env,
+    fakeCtx,
+  );
+  assert.equal(rUser.status, 200);
+  const bUser = await rUser.json() as any;
+  assert.equal(calls.length, 2);
+  assert.equal(bUser.summary.health_days_analyzed, 0);
+});

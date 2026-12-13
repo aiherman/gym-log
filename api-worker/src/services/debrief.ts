@@ -18,10 +18,8 @@ import { normalizeActionWorkingSets } from "../lib/volume-engine";
 import { calcEstimated1RM } from "../routes/stats";
 import {
   type DebriefHeartRateSummary,
-  addMinutesBjt,
-  fetchWorkoutHr,
+  fetchSessionWorkoutHr,
   isGHealthConfigured,
-  normalizeBjtTimestamp,
 } from "./g-health";
 
 const DEBRIEF_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
@@ -363,41 +361,35 @@ export async function generateSessionDebrief(
 
   let heartRateSummary: DebriefHeartRateSummary | null = null;
   if (options?.canUseHealth && isGHealthConfigured(env) && s.start_time) {
-    const hrStart = normalizeBjtTimestamp(String(s.date), String(s.start_time));
-    const hrEnd = s.end_time
-      ? normalizeBjtTimestamp(String(s.date), String(s.end_time))
-      : addMinutesBjt(hrStart, 60);
-    if (hrStart && hrEnd && hrEnd > hrStart) {
-      const hrReport = await fetchWorkoutHr(env, {
-        start: hrStart,
-        end: hrEnd,
-        resolution: "60s",
-        includeExercise: true,
-      });
-      if (hrReport && hrReport.summary.sampleCount > 0) {
-        const hasCal = hrReport.matchedExercises.some((ex) => ex.caloriesKcal != null);
-        const hasAzm = hrReport.matchedExercises.some((ex) => ex.azm != null);
-        heartRateSummary = {
-          data_source: hrReport.dataSource,
-          sample_count: hrReport.summary.sampleCount,
-          avg_bpm: hrReport.summary.avgBpm,
-          min_bpm: hrReport.summary.minBpm,
-          max_bpm: hrReport.summary.maxBpm,
-          p95_bpm: hrReport.summary.p95Bpm,
-          coverage_ratio: hrReport.summary.coverageRatio,
-          zones: hrReport.zones,
-          matched_calories_kcal: hasCal
-            ? Math.round(
-                hrReport.matchedExercises.reduce((sum, ex) => sum + (ex.caloriesKcal ?? 0), 0),
-              )
-            : null,
-          matched_azm: hasAzm
-            ? Math.round(
-                hrReport.matchedExercises.reduce((sum, ex) => sum + (ex.azm ?? 0), 0),
-              )
-            : null,
-        };
-      }
+    const hrReport = await fetchSessionWorkoutHr(env, {
+      date: String(s.date),
+      startTime: String(s.start_time),
+      endTime: s.end_time ? String(s.end_time) : null,
+      resolution: "60s",
+    });
+    if (hrReport && hrReport.summary.sampleCount > 0) {
+      const hasCal = hrReport.matchedExercises.some((ex) => ex.caloriesKcal != null);
+      const hasAzm = hrReport.matchedExercises.some((ex) => ex.azm != null);
+      heartRateSummary = {
+        data_source: hrReport.dataSource,
+        sample_count: hrReport.summary.sampleCount,
+        avg_bpm: hrReport.summary.avgBpm,
+        min_bpm: hrReport.summary.minBpm,
+        max_bpm: hrReport.summary.maxBpm,
+        p95_bpm: hrReport.summary.p95Bpm,
+        coverage_ratio: hrReport.summary.coverageRatio,
+        zones: hrReport.zones,
+        matched_calories_kcal: hasCal
+          ? Math.round(
+              hrReport.matchedExercises.reduce((sum, ex) => sum + (ex.caloriesKcal ?? 0), 0),
+            )
+          : null,
+        matched_azm: hasAzm
+          ? Math.round(
+              hrReport.matchedExercises.reduce((sum, ex) => sum + (ex.azm ?? 0), 0),
+            )
+          : null,
+      };
     }
   }
 

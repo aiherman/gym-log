@@ -1,8 +1,8 @@
 /**
  * AI 排训练：NASM OPT 模型 + 超猩私教风格
  */
-import type { Ai, D1Database } from "../env";
-import { dateOffsetBjt } from "../lib/date";
+import type { Ai, D1Database, Env } from "../env";
+import { dateOffsetBjt, todayBjt } from "../lib/date";
 import {
   NASM_STAGES,
   PART_TO_MUSCLES,
@@ -13,6 +13,7 @@ import {
   parseJsonArray,
 } from "../lib/domain";
 import { errorJson, json } from "../lib/http";
+import { fetchDailyReadiness, isGHealthConfigured, type ReadinessResponse } from "./g-health";
 
 export interface PlanReq {
   goal_parts: string[];
@@ -56,12 +57,37 @@ function combinationHint(parts: string[]): string {
   return "";
 }
 
-export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: string, req: PlanReq): Promise<Response> {
+export async function planWorkout(
+  env: Pick<Env, "DB" | "AI"> & Partial<Pick<Env, "G_HEALTH" | "G_HEALTH_API_KEY" | "G_HEALTH_BASE_URL">>,
+  userId: string,
+  req: PlanReq,
+  options: { canUseHealth?: boolean } = {},
+): Promise<Response> {
   const targetMuscles = new Set<string>();
   for (const p of req.goal_parts || []) {
     for (const m of PART_TO_MUSCLES[p] || []) targetMuscles.add(m);
   }
   if (targetMuscles.size === 0) return errorJson("no_target", 400);
+
+  const healthEnv = {
+    G_HEALTH: env.G_HEALTH,
+    G_HEALTH_API_KEY: env.G_HEALTH_API_KEY,
+    G_HEALTH_BASE_URL: env.G_HEALTH_BASE_URL,
+  };
+  let physReadiness: ReadinessResponse | null = null;
+  let physIsFallbackYesterday = false;
+  if (options.canUseHealth && isGHealthConfigured(healthEnv)) {
+    const todayReport = await fetchDailyReadiness(healthEnv, { date: todayBjt(), baselineDays: 14 });
+    if (todayReport && todayReport.dataCompleteness !== "missing") {
+      physReadiness = todayReport;
+    } else {
+      const yesterdayReport = await fetchDailyReadiness(healthEnv, { date: dateOffsetBjt(-1), baselineDays: 14 });
+      if (yesterdayReport && yesterdayReport.dataCompleteness !== "missing") {
+        physReadiness = yesterdayReport;
+        physIsFallbackYesterday = true;
+      }
+    }
+  }
 
   const bannedMuscles = new Set<string>();
   for (const inj of req.state?.injuries || []) {
@@ -191,7 +217,32 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
 
   const stage: Stage = req.stage && NASM_STAGES[req.stage] ? req.stage : "P3";
   const cfg = NASM_STAGES[stage];
-  const energy = req.state?.energy ?? 3;
+  const physScore = physReadiness?.readiness?.score ?? null;
+  const physStatus = physReadiness?.readiness?.status ?? null;
+  const isStrained = Boolean(physReadiness && (physStatus === "strained" || (physScore !== null && physScore < 55)));
+  const isCaution = Boolean(physReadiness && !isStrained && (physStatus === "caution" || (physScore !== null && physScore < 75)));
+
+  const rawEnergy = req.state?.energy ?? 3;
+  const energy = isStrained ? Math.min(rawEnergy, 2) : rawEnergy;
+  const loadFactor = isStrained ? 0.9 : 1;
+
+  const physiologicalReadiness = physReadiness
+    ? {
+        date: physReadiness.date,
+        is_fallback_yesterday: physIsFallbackYesterday,
+        score: physReadiness.readiness?.score ?? null,
+        status: physReadiness.readiness?.status ?? "unknown",
+        label: physReadiness.readiness?.label ?? null,
+        summary: physReadiness.readiness?.summary ?? null,
+        resting_hr: physReadiness.metrics?.restingHr ?? null,
+        resting_hr_delta: physReadiness.deltas?.restingHrDelta ?? null,
+        hrv_rmssd_ms: physReadiness.metrics?.hrvRmssdMs ?? null,
+        hrv_delta_pct: physReadiness.deltas?.hrvDeltaPct ?? null,
+        sleep_total_min: physReadiness.metrics?.sleep?.totalMin ?? null,
+        alerts: (physReadiness.alerts ?? []).filter((a) => a.level !== "info").slice(0, 3),
+        adjusted_for_strain: isStrained,
+      }
+    : null;
 
   const D = req.duration_min || 60;
   const targetCounts = D <= 30
@@ -203,6 +254,9 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
     : D <= 90
     ? { activation_total: 7, smr_min: 4, core_min: 1, main: 5, aux: 2, recovery: 2 }
     : { activation_total: 8, smr_min: 4, core_min: 2, main: 6, aux: 2, recovery: 3 };
+  if (isStrained && targetCounts.main > 2) {
+    targetCounts.main -= 1;
+  }
 
   const enrich = (arr: Candidate[]) =>
     arr.map((ex) => {
@@ -217,7 +271,9 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
         unilateral: ex.unilateral,
         unit: ex.unit,
         historical_max_kg: ex.max_load_kg,
-        suggested_load_kg: isBw ? null : (ex.max_load_kg ? Math.round(ex.max_load_kg * cfg.load_pct_of_max) : null),
+        suggested_load_kg: isBw
+          ? null
+          : (ex.max_load_kg ? Math.round(ex.max_load_kg * cfg.load_pct_of_max * loadFactor) : null),
         frequency: ex.total_occurrences,
         is_coach_fav: coachFavNames.includes(ex.name) ? 1 : 0,
       };
@@ -233,6 +289,17 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
   };
 
   const comboHint = combinationHint(req.goal_parts);
+  const physPromptLines = physiologicalReadiness
+    ? [
+        `- **今日客观生理就绪度（Fitbit Air${physiologicalReadiness.is_fallback_yesterday ? "·昨日回退" : ""}）**：${physiologicalReadiness.score != null ? `${physiologicalReadiness.score}/100` : "-"} (${physiologicalReadiness.label || physiologicalReadiness.status})，RHR ${physiologicalReadiness.resting_hr ?? "-"} bpm${physiologicalReadiness.resting_hr_delta != null ? `(${physiologicalReadiness.resting_hr_delta >= 0 ? "+" : ""}${physiologicalReadiness.resting_hr_delta})` : ""}，HRV ${physiologicalReadiness.hrv_rmssd_ms ?? "-"} ms${physiologicalReadiness.hrv_delta_pct != null ? `(${physiologicalReadiness.hrv_delta_pct >= 0 ? "+" : ""}${physiologicalReadiness.hrv_delta_pct}%)` : ""}，睡眠 ${physiologicalReadiness.sleep_total_min != null ? `${(physiologicalReadiness.sleep_total_min / 60).toFixed(1)}h` : "-"}${physiologicalReadiness.summary ? `；${physiologicalReadiness.summary}` : ""}`,
+        ...(isStrained
+          ? [`- **高疲劳保护已自动触发**：精力封顶 ≤2/5，主要动作数已适度下调，负重系数已下调 10%（已反映在 suggested_load_kg），严禁强行冲 PR。`]
+          : isCaution
+            ? [`- **轻度警惕状态**：注意组间心率回落，保持 RIR 1-2，不建议额外加量。`]
+            : []),
+      ]
+    : [];
+
   const sys = `你是超级猩猩（SUPERMONKEY）私教教练。你正在为一位老会员编排单次训练课，风格要贴合他熟悉的教练节奏：专业、简洁、直接给动作要领。
 
 # 训练固定 4 个模块（顺序不可颠倒）
@@ -244,7 +311,7 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
 # 当前 OPT 阶段：${stage} · ${cfg.name}
 - 主要练习：默认 **${cfg.main.default_sets} 组**（范围 ${cfg.main.sets[0]}-${cfg.main.sets[1]}）× ${cfg.main.reps[0]}-${cfg.main.reps[1]} 次，节奏 ${cfg.main.tempo}，间歇 ${cfg.main.rest_s[0]}-${cfg.main.rest_s[1]} 秒
 - 辅助练习：默认 **${cfg.aux.default_sets} 组**（范围 ${cfg.aux.sets[0]}-${cfg.aux.sets[1]}）× ${cfg.aux.reps[0]}-${cfg.aux.reps[1]} 次，节奏 ${cfg.aux.tempo}，间歇 ${cfg.aux.rest_s[0]}-${cfg.aux.rest_s[1]} 秒
-- 训练负重：历史最大重量的 ${Math.round(cfg.load_pct_of_max * 100)}%（已在 suggested_load_kg 里给出，直接采用）
+- 训练负重：历史最大重量的 ${Math.round(cfg.load_pct_of_max * loadFactor * 100)}%（已在 suggested_load_kg 里给出，直接采用）
 
 # 各模块组成硬性要求（必须严格遵守）
 1. **神经肌肉激活**：共 ${targetCounts.activation_total} 个动作
@@ -263,7 +330,7 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
 - **大重量动作间歇拉长**（硬拉、深蹲 100kg+）：间歇取 120-300s。
 - **单侧动作 unilateral=1**：sets 字段按单肌群有效工作组数 1:1 填写（左右各完成一轮计为 1 组，如需 3 组 → 填 3，不要×2），reps 填每侧次数；排课时注意单侧耗时约为双侧的 1.8 倍。
 - **酸痛部位 [${[...softAvoid].join(",") || "无"}]**：涉及肌群降 1 组、负重 × 0.7-0.8。
-- **精力 ${energy}/5**：${energy >= 4 ? "取组数上限、负重取推荐值 100%" : energy <= 2 ? "取组数下限、负重降 15-20%、恢复动作补足到上限" : "取默认值"}。
+- **精力 ${energy}/5**：${energy >= 4 ? "取组数上限、负重取推荐值 100%" : energy <= 2 ? "取组数下限、负重降 15-20%、恢复动作补足到上限" : "取默认值"}。${physPromptLines.length ? `\n${physPromptLines.join("\n")}` : ""}
 
 # 输出格式（严格 JSON，无 markdown 包裹）
 {
@@ -299,6 +366,7 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
     duration_min: D,
     energy_1to5: energy,
     soreness: [...softAvoid],
+    physiological_readiness: physiologicalReadiness,
     target_counts: targetCounts,
     stage_config: {
       main_sets_range: cfg.main.sets,
@@ -384,7 +452,7 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
         sets: it.sets ?? defaultSets,
         reps: it.reps ?? (isActivation || isRecovery ? null : midReps),
         duration_s: it.duration_s ?? fallbackDurationS,
-        load_kg: it.load_kg ?? (isMain && ex.max_load_kg ? Math.round(ex.max_load_kg * cfg.load_pct_of_max) : null),
+        load_kg: it.load_kg ?? (isMain && ex.max_load_kg ? Math.round(ex.max_load_kg * cfg.load_pct_of_max * loadFactor) : null),
         rest_s: it.rest_s ?? (isActivation || isRecovery ? 30 : midRest),
         tempo: it.tempo ?? (defaults?.tempo ?? null),
         cue: it.cue ?? "",
@@ -401,6 +469,7 @@ export async function planWorkout(env: { DB: D1Database; AI: Ai }, userId: strin
     goal_parts: req.goal_parts,
     modules: validModules,
     reasoning: plan.reasoning || "",
+    physiological_readiness: physiologicalReadiness,
     dropped,
     candidate_counts: {
       smr: pools.smr.length,

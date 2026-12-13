@@ -6,6 +6,7 @@ import { errorJson, json, readJsonBody, safeJson } from "../lib/http";
 import type { RouteContext, Router } from "../lib/router";
 import { loadSessionPlanData } from "../lib/session-plan";
 import { planWorkout, type PlanReq } from "../services/ai-plan";
+import { canAccessPersonalHealth } from "../services/g-health";
 import { planCandidatesRoute, planReuseRoute, type CandReq } from "../services/plan-candidates";
 
 export function registerPlanRoutes(router: Router) {
@@ -25,9 +26,11 @@ export function registerPlanRoutes(router: Router) {
     usePlan(env, targetUserId!, Number(params[0])),
   );
 
-  router.post("/api/ai/plan", async ({ request, env, targetUserId }) => {
+  router.post("/api/ai/plan", async ({ request, env, user, targetUserId }) => {
     const body = await readJsonBody<PlanReq>(request);
-    return planWorkout(env, targetUserId!, body);
+    return planWorkout(env, targetUserId!, body, {
+      canUseHealth: canAccessPersonalHealth(user, targetUserId),
+    });
   });
   router.post("/api/plan/candidates", ({ request, env, targetUserId }) =>
     planCandidatesRoute(request, env, targetUserId!),

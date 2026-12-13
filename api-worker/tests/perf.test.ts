@@ -368,16 +368,16 @@ test("stats SQL rewrites, overview endpoints, snapshot cache hit/miss/rollover/i
   const { ctx, flush } = createFakeCtx();
 
   const today = todayBjt();
-  const d1 = dateOffsetBjt(-20);
-  const d2 = dateOffsetBjt(-10);
+  const d1 = dateOffsetBjt(-40);
+  const d2 = dateOffsetBjt(-33);
   const d3 = dateOffsetBjt(-8); // last week
   const d4 = dateOffsetBjt(-1); // this week + this month (unless today is 1st -> use today)
   const recentDate = today.slice(0, 7) === d4.slice(0, 7) ? d4 : today;
 
   const sessionsToSeed = [
     { tid: 1001, dt: d1, rm101: 40, rm102: 60 },
-    { tid: 1002, dt: d2, rm101: 50, rm102: 75 },
-    { tid: 1003, dt: d3, rm101: 55, rm102: 88 },
+    { tid: 1002, dt: d2, rm101: 50, rm102: 88 },
+    { tid: 1003, dt: d3, rm101: 55, rm102: 85 },
     { tid: 1004, dt: recentDate, rm101: 65, rm102: 88 },
   ];
 
@@ -406,7 +406,7 @@ test("stats SQL rewrites, overview endpoints, snapshot cache hit/miss/rollover/i
   // Verify standalone rewritten stats functions match expected numbers
   const monthlyData = (await (await statsMonthly({ DB: db }, "u1")).json()) as any;
   const totalVol = monthlyData.items.reduce((acc: number, x: any) => acc + x.total_capacity_kg, 0);
-  const expectedVol = (40 * 10 + 60 * 5) + (50 * 10 + 75 * 5) + (55 * 10 + 88 * 5) + (65 * 10 + 88 * 5);
+  const expectedVol = (40 * 10 + 60 * 5) + (50 * 10 + 88 * 5) + (55 * 10 + 85 * 5) + (65 * 10 + 88 * 5);
   assert.equal(totalVol, expectedVol);
 
   const growthData = (await (await statsStrengthGrowth({ DB: db }, "u1")).json()) as any;

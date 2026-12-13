@@ -67,6 +67,7 @@ export function WorkoutShareDialog({
       ? Promise.resolve(null)
       : cachedApi<WorkoutHrResponse>(`/api/sessions/${session.training_id}/heart-rate?resolution=15s`, {
           ttlMs: 300_000,
+          shouldCache: (r) => Boolean(r?.available && (r.summary?.sampleCount ?? 0) > 0),
         }).catch(() => null);
 
     Promise.all([detailPromise, hrPromise]).then(([det, hr]) => {

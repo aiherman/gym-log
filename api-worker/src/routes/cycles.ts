@@ -29,6 +29,7 @@ import {
   resolveAndValidateCycle,
 } from "../services/cycle-import";
 import { buildCycleExportPrompt, loadFusedVolumeData } from "../services/cycle-prompt";
+import { canAccessPersonalHealth } from "../services/g-health";
 import { inflateRecoveryLog, loadUserTrainingProfile } from "./profile";
 import { calcEstimated1RM } from "./stats";
 
@@ -123,13 +124,18 @@ async function getVolumePoolsStats({ env, url, targetUserId }: RouteContext): Pr
   });
 }
 
-async function exportCyclePrompt({ env, url, targetUserId }: RouteContext): Promise<Response> {
+async function exportCyclePrompt({ env, url, user, targetUserId }: RouteContext): Promise<Response> {
   const userId = targetUserId!;
   const modeParam = (url.searchParams.get("mode") || "json").toLowerCase();
   const mode: "json" | "discuss" = modeParam === "discuss" ? "discuss" : "json";
   const days = parseIntSafe(url.searchParams.get("days"), 90, 7, 365);
 
-  const result = await buildCycleExportPrompt(env.DB, userId, { mode, days });
+  const result = await buildCycleExportPrompt(env.DB, userId, {
+    mode,
+    days,
+    env,
+    canUseHealth: canAccessPersonalHealth(user, targetUserId),
+  });
   return json(result);
 }
 
