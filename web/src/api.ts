@@ -2,7 +2,19 @@ import type { CurrentUser, MeResponse } from "./types";
 
 export type { CurrentUser, MeResponse };
 
-export const API_BASE = (import.meta.env.VITE_API_BASE || "http://127.0.0.1:8787").replace(/\/+$/, "");
+function resolveDefaultApiBase(): string {
+  const envBase = import.meta.env.VITE_API_BASE;
+  if (envBase) return envBase;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "app.amxz.love" || host.endsWith(".amxz.love") || host.endsWith("gym-log-web.pages.dev")) {
+      return "https://api.amxz.love";
+    }
+  }
+  return "http://127.0.0.1:8787";
+}
+
+export const API_BASE = resolveDefaultApiBase().replace(/\/+$/, "");
 
 const TOKEN_KEY = "gymlog_session";
 const AS_USER_KEY = "gymlog_as_user";
